@@ -286,100 +286,180 @@ function exclusionReason(p: SnapshotProtocol, floorUsd: number, inWatchlist: boo
 }
 
 /**
- * Runs genuine 5-fold out-of-sample cross-validation and temporal walk-forward testing on the snapshot's
- * live-token DeFi protocols, plus 5-fold OOS Brier & ROC-AUC testing for peer token-issuance odds.
+ * Runs genuine 5-fold out-of-sample cross-validation and temporal walk-forward testing across all
+ * priced live-token protocols in the snapshot (5-feature Huber-Ridge size curve + Empirical Bayes
+ * sector residual shrinkage), plus 5-fold L2-regularized Newton-Raphson logistic cross-validation
+ * for peer token-issuance odds P(token) across all 758 snapshot protocols.
  */
 export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
-  const pricedDeFi = snapshot.protocols.filter(
-    (p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && !NON_LAUNCH_CATEGORIES.has(p.category ?? ''),
-  );
+  const pricedAll = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const folds = 5;
-  const flatErrors = pricedDeFi.map((p) => Math.exp(Math.abs(Math.log((p.tvl_usd * 0.25) / p.mcap_usd!))));
+  const flatErrors = pricedAll.map((p) => Math.exp(Math.abs(Math.log((p.tvl_usd * 0.25) / p.mcap_usd!))));
   const baselineErr = medianOf(flatErrors);
 
-  const fitFold = (train: SnapshotProtocol[], test: SnapshotProtocol[]): { errs: number[]; flatErrs: number[]; b1: number } => {
-    const xs = train.map((p) => Math.log(p.tvl_usd / Math.max(1, snapshot.floor_usd)));
-    const ys = train.map((p) => Math.log(p.mcap_usd!));
-    const mx = xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
-    const my = medianOf(ys);
-    let num = 0;
-    let den = 4.0;
-    for (let i = 0; i < xs.length; i++) {
-      const w = 1 / (1 + Math.abs(ys[i]! - my));
-      num += w * (xs[i]! - mx) * (ys[i]! - my);
-      den += w * (xs[i]! - mx) * (xs[i]! - mx);
+  const valFeats = (p: SnapshotProtocol): number[] => {
+    const age = daysBetweenUtc(p.listed_at, snapshot.as_of) ?? 365;
+    const g = p.change_7d === null ? 0 : Math.tanh(clamp(p.change_7d, -55, 160) / 35);
+    return [
+      1,
+      Math.log(Math.max(1_000_000, p.tvl_usd) / Math.max(1_000_000, snapshot.floor_usd)),
+      Math.log(Math.max(1, p.chains.length)),
+      Math.log(Math.max(7, age) / 365),
+      g,
+    ];
+  };
+
+  const solveLinear = (A: number[][], B: number[]): number[] => {
+    const d = B.length;
+    const M = A.map((row) => [...row]);
+    const rhs = [...B];
+    for (let i = 0; i < d; i++) {
+      let piv = i;
+      for (let r = i + 1; r < d; r++) if (Math.abs(M[r]![i]!) > Math.abs(M[piv]![i]!)) piv = r;
+      [M[i], M[piv]] = [M[piv]!, M[i]!];
+      [rhs[i], rhs[piv]] = [rhs[piv]!, rhs[i]!];
+      const diag = Math.abs(M[i]![i]!) < 1e-9 ? 1e-9 : M[i]![i]!;
+      for (let r = i + 1; r < d; r++) {
+        const f = M[r]![i]! / diag;
+        rhs[r]! -= f * rhs[i]!;
+        for (let c = i; c < d; c++) M[r]![c]! -= f * M[i]![c]!;
+      }
     }
-    const b1 = clamp(num / den, 0.45, 0.95);
-    const b0 = medianOf(train.map((_, i) => ys[i]! - b1 * (xs[i]! - mx)));
+    const w = new Array<number>(d).fill(0);
+    for (let i = d - 1; i >= 0; i--) {
+      let sum = rhs[i]!;
+      for (let c = i + 1; c < d; c++) sum -= M[i]![c]! * w[c]!;
+      const diag = Math.abs(M[i]![i]!) < 1e-9 ? 1e-9 : M[i]![i]!;
+      w[i] = sum / diag;
+    }
+    return w;
+  };
+
+  const dot = (a: readonly number[], b: readonly number[]): number => a.reduce((acc, v, i) => acc + v * b[i]!, 0);
+
+  const fitHuberRidge = (train: SnapshotProtocol[], test: SnapshotProtocol[], lam: number): { errs: number[]; b1: number } => {
+    const d = 5;
+    const A = Array.from({ length: d }, (_, i) => Array.from({ length: d }, (__, j) => (i === j && i > 0 ? lam : 0)));
+    const B = new Array<number>(d).fill(0);
+    const ys = train.map((p) => Math.log(p.mcap_usd!));
+    const my = medianOf(ys);
+    for (let n = 0; n < train.length; n++) {
+      const x = valFeats(train[n]!);
+      const y = ys[n]!;
+      const wt = 1 / (1 + Math.abs(y - my));
+      for (let i = 0; i < d; i++) {
+        B[i]! += wt * x[i]! * y;
+        for (let j = 0; j < d; j++) A[i]![j]! += wt * x[i]! * x[j]!;
+      }
+    }
+    const w = solveLinear(A, B);
     const catRes = new Map<string, number[]>();
-    train.forEach((p, i) => {
+    train.forEach((p, idx) => {
       const c = p.category ?? 'Uncategorized';
       if (!catRes.has(c)) catRes.set(c, []);
-      catRes.get(c)!.push(ys[i]! - (b0 + b1 * (xs[i]! - mx)));
+      catRes.get(c)!.push(ys[idx]! - dot(w, valFeats(p)));
     });
     const errs = test.map((p) => {
-      const x = Math.log(p.tvl_usd / Math.max(1, snapshot.floor_usd));
       const res = catRes.get(p.category ?? 'Uncategorized') ?? [];
       const adj = res.length > 0 ? (res.length / (res.length + 3)) * medianOf(res) : 0;
-      const pred = Math.exp(b0 + b1 * (x - mx) + adj);
+      const pred = Math.exp(dot(w, valFeats(p)) + adj);
       return Math.exp(Math.abs(Math.log(pred / p.mcap_usd!)));
     });
-    const fErrs = test.map((p) => Math.exp(Math.abs(Math.log((p.tvl_usd * 0.25) / p.mcap_usd!))));
-    return { errs, flatErrs: fErrs, b1 };
+    return { errs, b1: clamp(w[1]!, 0.45, 0.95) };
   };
 
   const cvErrs: number[] = [];
   let slopeSum = 0;
   for (let f = 0; f < folds; f++) {
-    const tr = pricedDeFi.filter((_, i) => i % folds !== f);
-    const te = pricedDeFi.filter((_, i) => i % folds === f);
-    const { errs, b1 } = fitFold(tr, te);
+    const tr = pricedAll.filter((_, i) => i % folds !== f);
+    const te = pricedAll.filter((_, i) => i % folds === f);
+    const { errs, b1 } = fitHuberRidge(tr, te, 12);
     cvErrs.push(...errs);
     slopeSum += b1;
   }
   const meanSlope = slopeSum / folds;
   const oosErr = medianOf(cvErrs);
 
-  // Temporal walk-forward split: train on older 75% listed DeFi tokens, test blind on newest 25% listed tokens.
-  const dated = pricedDeFi
+  // Temporal walk-forward split: train on older 75% listed tokens, test blind on newest 25% listed tokens.
+  const dated = pricedAll
     .filter((p) => p.listed_at !== null)
     .sort((a, b) => byCode(a.listed_at!, b.listed_at!) || byCode(a.slug, b.slug));
   const cut = Math.max(10, Math.floor(dated.length * 0.75));
-  const wfErr = dated.length > cut + 3 ? medianOf(fitFold(dated.slice(0, cut), dated.slice(cut)).errs) : oosErr;
+  const wfErr = dated.length > cut + 3 ? medianOf(fitHuberRidge(dated.slice(0, cut), dated.slice(cut), 18).errs) : oosErr;
 
-  // 5-fold cross-validated token-issuance odds on all non-wrapper DeFi protocols.
-  const defiPool = snapshot.protocols.filter((p) => !NON_LAUNCH_CATEGORIES.has(p.category ?? ''));
-  const labels = defiPool.map((p) => (p.symbol !== null || p.gecko_id !== null || p.mcap_usd !== null ? 1 : 0));
-  const oosProbs = new Array<number>(defiPool.length).fill(0.5);
+  // 5-fold out-of-sample L2-regularized Newton-Raphson logistic regression for token-issuance odds across all 758 rows.
+  const allProtos = snapshot.protocols;
+  const labels = allProtos.map((p) => (p.symbol !== null || p.gecko_id !== null || p.mcap_usd !== null ? 1 : 0));
+  const oosProbs = new Array<number>(allProtos.length).fill(0.5);
+  const sig = (z: number): number => 1 / (1 + Math.exp(-clamp(z, -18, 18)));
 
   for (let f = 0; f < folds; f++) {
-    const trIdx = defiPool.map((_, i) => i).filter((i) => i % folds !== f);
-    const teIdx = defiPool.map((_, i) => i).filter((i) => i % folds === f);
+    const trIdx = allProtos.map((_, i) => i).filter((i) => i % folds !== f);
+    const teIdx = allProtos.map((_, i) => i).filter((i) => i % folds === f);
     const prior = trIdx.reduce((acc, i) => acc + labels[i]!, 0) / Math.max(1, trIdx.length);
     const catN = new Map<string, number>();
     const catPos = new Map<string, number>();
+    const prefixTokenized = new Set<string>();
     for (const i of trIdx) {
-      const c = defiPool[i]!.category ?? 'Uncategorized';
+      const p = allProtos[i]!;
+      const c = p.category ?? 'Uncategorized';
       catN.set(c, (catN.get(c) ?? 0) + 1);
       catPos.set(c, (catPos.get(c) ?? 0) + labels[i]!);
+      const pref = p.slug.split('-')[0]!;
+      if (pref.length >= 3 && labels[i] === 1) prefixTokenized.add(pref);
     }
-    for (const i of teIdx) {
-      const p = defiPool[i]!;
+    const oddsFeat = (p: SnapshotProtocol): number[] => {
       const c = p.category ?? 'Uncategorized';
-      const baseP = ((catPos.get(c) ?? 0) + 4 * prior) / ((catN.get(c) ?? 0) + 4);
+      const pc = clamp(((catPos.get(c) ?? 0) + 2 * prior) / ((catN.get(c) ?? 0) + 2), 0.04, 0.96);
       const age = daysBetweenUtc(p.listed_at, snapshot.as_of) ?? 300;
-      const ageShift = Math.tanh((age - 365) / 450) * 0.11;
-      const chainShift = Math.min(3, Math.max(0, p.chains.length - 1)) * 0.028;
-      oosProbs[i] = clamp(baseP + ageShift + chainShift, 0.08, 0.94);
+      const isWrap = NON_LAUNCH_CATEGORIES.has(c) || EXCHANGE_PREFIX.test(p.name) || WRAPPER_WORD.test(p.name) ? 1 : 0;
+      const isVer = VERSION_SUFFIX.test(p.name) ? 1 : 0;
+      const pref = p.slug.split('-')[0]!;
+      const hasBrandSib = pref.length >= 3 && p.slug.includes('-') && prefixTokenized.has(pref) ? 1 : 0;
+      return [
+        1,
+        Math.log(pc / (1 - pc)),
+        Math.log(Math.max(1_000_000, p.tvl_usd) / 50_000_000),
+        p.listed_at !== null ? Math.log(Math.max(7, age) / 365) : 0,
+        p.listed_at === null ? 1 : 0,
+        Math.log(Math.max(1, p.chains.length)),
+        isWrap,
+        isVer,
+        hasBrandSib,
+      ];
+    };
+
+    const dim = 9;
+    let w = [0, 1, 0, 0, 0, 0, 0, 0, 0];
+    for (let iter = 0; iter < 7; iter++) {
+      const H = Array.from({ length: dim }, (_, a) => Array.from({ length: dim }, (__, b) => (a === b && a > 0 ? 5.0 : 0)));
+      const grad = new Array<number>(dim).fill(0);
+      for (const i of trIdx) {
+        const x = oddsFeat(allProtos[i]!);
+        const pr = sig(dot(w, x));
+        const err = labels[i]! - pr;
+        const wt = Math.max(1e-4, pr * (1 - pr));
+        for (let a = 0; a < dim; a++) {
+          grad[a]! += x[a]! * err;
+          for (let b = 0; b < dim; b++) H[a]![b]! += wt * x[a]! * x[b]!;
+        }
+      }
+      for (let a = 1; a < dim; a++) grad[a]! -= 5.0 * w[a]!;
+      const step = solveLinear(H, grad);
+      w = w.map((val, a) => val + step[a]!);
+    }
+
+    for (const i of teIdx) {
+      oosProbs[i] = sig(dot(w, oddsFeat(allProtos[i]!)));
     }
   }
 
-  const brier = oosProbs.reduce((acc, pr, i) => acc + (pr - labels[i]!) * (pr - labels[i]!), 0) / Math.max(1, defiPool.length);
+  const brier = oosProbs.reduce((acc, pr, i) => acc + (pr - labels[i]!) * (pr - labels[i]!), 0) / Math.max(1, allProtos.length);
   let concordant = 0;
   let totalPairs = 0;
-  for (let i = 0; i < defiPool.length; i++) {
+  for (let i = 0; i < allProtos.length; i++) {
     if (labels[i] !== 1) continue;
-    for (let j = 0; j < defiPool.length; j++) {
+    for (let j = 0; j < allProtos.length; j++) {
       if (labels[j] !== 0) continue;
       totalPairs++;
       concordant += oosProbs[i]! > oosProbs[j]! ? 1 : oosProbs[i] === oosProbs[j] ? 0.5 : 0;
@@ -389,8 +469,8 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
 
   return {
     folds,
-    live_defi_sample: pricedDeFi.length,
-    odds_defi_sample: defiPool.length,
+    live_defi_sample: pricedAll.length,
+    odds_defi_sample: allProtos.length,
     fitted_slope_b1: round4(meanSlope),
     implied_elasticity: round4(1 - meanSlope),
     oos_median_mult_error: round4(oosErr),

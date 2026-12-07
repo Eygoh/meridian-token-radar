@@ -7,98 +7,76 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <div class="desk-shell">
+  <div class="shell">
     <header class="topbar">
-      <div class="brand-block">
-        <div class="radar-mark" aria-hidden="true">
-          <svg viewBox="0 0 28 28" width="24" height="24">
-            <circle cx="14" cy="14" r="12" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1.5"/>
-            <circle cx="14" cy="14" r="7" fill="none" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.5"/>
-            <line x1="14" y1="14" x2="23" y2="6" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
-            <circle cx="14" cy="14" r="2.3" fill="#38bdf8"/>
-            <circle cx="21.5" cy="7.5" r="2" fill="#34d399"/>
-          </svg>
-        </div>
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
         <div>
-          <div class="eyebrow">MERIDIAN DESK &middot; SEALED DEFILLAMA SNAPSHOT (<span id="as-of-date">2026-11-14</span>) &middot; KEYS: <code>/</code> <code>J/K</code> <code>ESC</code></div>
-          <h1 class="brand-title">Pre-Token Launch Valuation, Peer Token Odds &amp; Costed Farming Radar</h1>
+          <h1 class="title">Meridian Token Launch Radar</h1>
+          <p class="subtitle">Pre-token valuation, peer launch odds &amp; costed farm verdicts on DefiLlama&rsquo;s sealed snapshot (<span id="as-of-date">2026-11-14</span>)</p>
         </div>
       </div>
-
-      <nav class="mode-tabs" role="tablist" aria-label="Universe cohort views">
-        <button type="button" class="mode-tab active" data-mode="radar" role="tab" aria-selected="true">
-          Pre-Token Radar <span class="tab-count" id="tab-count-radar">174</span>
-        </button>
-        <button type="button" class="mode-tab" data-mode="comps" role="tab" aria-selected="false">
-          Live-Token Comps <span class="tab-count" id="tab-count-comps">128</span>
-        </button>
-        <button type="button" class="mode-tab" data-mode="excluded" role="tab" aria-selected="false">
-          Quarantined Wrappers &amp; CEXs <span class="tab-count" id="tab-count-excluded">168</span>
-        </button>
-        <button type="button" class="sandbox-toggle" id="toggle-sandbox" aria-expanded="false">Model Weights</button>
-        <button type="button" class="btn-ghost" id="btn-export-csv" title="Download filtered pre-token board as CSV">Export CSV</button>
+      <nav class="nav-actions" role="tablist" aria-label="Views">
+        <button type="button" class="tab active" data-mode="radar" role="tab" aria-selected="true">Pre-Token <span id="tab-count-radar">174</span></button>
+        <button type="button" class="tab" data-mode="comps" role="tab" aria-selected="false">Live Comps <span id="tab-count-comps">128</span></button>
+        <button type="button" class="tab" data-mode="excluded" role="tab" aria-selected="false">Quarantined <span id="tab-count-excluded">168</span></button>
+        <button type="button" class="btn-outline" id="toggle-sandbox" aria-expanded="false">Model Lab</button>
+        <button type="button" class="btn-outline" id="btn-export-csv">Export CSV</button>
       </nav>
     </header>
 
-    <section class="integrity-strip" id="integrity-strip" aria-label="758-protocol accounting ledger and held-out validation"></section>
+    <section class="evidence-card" id="evidence-strip" aria-label="758-protocol ledger and held-out model validation"></section>
 
-    <section class="kpi-grid" id="kpi-strip" aria-label="Snapshot summary metrics"></section>
-
-    <section class="sandbox-panel hidden" id="sandbox-panel" aria-label="Interactive valuation model parameters">
-      <div class="sandbox-head">
-        <div><strong>Interactive Valuation &amp; Odds Sandbox</strong> <span class="muted">Live re-scoring via <code>evaluateProtocolClient()</code>.</span></div>
-        <button type="button" class="btn-ghost" id="reset-model">Reset Fitted Defaults</button>
+    <section class="sandbox-card hidden" id="sandbox-panel" aria-label="Interactive model parameters">
+      <div class="sandbox-top">
+        <div><strong>Interactive Model &amp; What-If Lab</strong> <span class="muted">Live browser re-ranking via <code>evaluateProtocolClient()</code> &mdash; formula: <code>FDV = TVL &times; SectorComp &times; (TVL/$50M)^-&alpha; &times; Flow_7d &times; Tenure &times; Chains</code></span></div>
+        <button type="button" class="btn-outline" id="reset-model">Reset Fitted Defaults</button>
       </div>
-      <div class="slider-grid">
-        <label class="slider-item"><span>Comp Multiple Scale <strong id="val-mult">1.00x</strong></span><input type="range" id="sl-mult" min="0.5" max="1.8" step="0.05" value="1.00"></label>
-        <label class="slider-item"><span>TVL Scale Elasticity (&alpha;) <strong id="val-elast">0.14</strong></span><input type="range" id="sl-elast" min="0.00" max="0.32" step="0.01" value="0.14"></label>
-        <label class="slider-item"><span>7d Momentum Weight <strong id="val-growth">0.28</strong></span><input type="range" id="sl-growth" min="0.00" max="0.60" step="0.02" value="0.28"></label>
-        <label class="slider-item"><span>Tokenless Tenure Gain <strong id="val-tenure">0.38</strong></span><input type="range" id="sl-tenure" min="0.00" max="0.70" step="0.02" value="0.38"></label>
-        <label class="slider-item"><span>Community TGE Pool % <strong id="val-airdrop">7.0%</strong></span><input type="range" id="sl-airdrop" min="3" max="15" step="0.5" value="7.0"></label>
+      <div class="sliders">
+        <label><span>Sector Multiple Scale <b id="val-mult">1.00x</b></span><input type="range" id="sl-mult" min="0.5" max="1.8" step="0.05" value="1.00"></label>
+        <label><span>Size Elasticity (&alpha;) <b id="val-elast">0.14</b></span><input type="range" id="sl-elast" min="0.00" max="0.32" step="0.01" value="0.14"></label>
+        <label><span>7d Momentum Weight <b id="val-growth">0.28</b></span><input type="range" id="sl-growth" min="0.00" max="0.60" step="0.02" value="0.28"></label>
+        <label><span>Tenure Gain <b id="val-tenure">0.38</b></span><input type="range" id="sl-tenure" min="0.00" max="0.70" step="0.02" value="0.38"></label>
+        <label><span>TGE Farm Pool % <b id="val-airdrop">7.0%</b></span><input type="range" id="sl-airdrop" min="3" max="15" step="0.5" value="7.0"></label>
       </div>
     </section>
 
-    <section class="compare-tray hidden" id="compare-tray" aria-label="Side-by-side protocol comparison"></section>
+    <section class="compare-card hidden" id="compare-tray" aria-label="Protocol comparison"></section>
 
-    <section id="radar-controls" class="controls-card" aria-label="Filter and sort controls">
-      <div class="sector-strip" id="sector-strip" aria-label="Empirical sector valuation multiples"></div>
-      <div class="filter-row">
-        <div class="search-wrap"><input type="search" id="q-search" placeholder="Search protocol, slug, sector, chain (/)" autocomplete="off"></div>
-        <div class="pill-group" id="cohort-pills" role="group" aria-label="Cohort filter">
-          <button type="button" class="pill active" data-cohort="all">All 174</button>
-          <button type="button" class="pill" data-cohort="watchlist">Watchlist 40/40</button>
-          <button type="button" class="pill" data-cohort="early">Early &lt;$50M (134)</button>
-          <button type="button" class="pill" data-cohort="pinned">Pinned (<span id="pin-count">0</span>)</button>
-        </div>
-        <div class="pill-group" id="signal-pills" role="group" aria-label="Signal quick filters">
-          <button type="button" class="pill" data-signal="farmonly">Verdict: FARM</button>
-          <button type="button" class="pill" data-signal="inflow">7d &gt; 0%</button>
-          <button type="button" class="pill" data-signal="lowgas">Gas &le;$12</button>
-          <button type="button" class="pill" data-signal="mature">Tenure &ge;1Y</button>
-        </div>
-        <select id="sel-category" aria-label="Filter by category"><option value="">All Sectors</option></select>
-        <select id="sel-chain" aria-label="Filter by chain"><option value="">All Chains</option></select>
-        <select id="sel-sort" aria-label="Sort board by">
-          <option value="implied_desc">Sort: Implied Launch FDV</option>
-          <option value="ev_desc">Sort: Odds-Weighted EV</option>
-          <option value="net_desc">Sort: Net Farm EV / $10k</option>
-          <option value="hr_desc">Sort: Net $/Hour Rate</option>
-          <option value="tvl_desc">Sort: Protocol TVL</option>
-          <option value="odds_desc">Sort: Peer Token Odds</option>
-          <option value="change_desc">Sort: 7d TVL Growth %</option>
-          <option value="age_desc">Sort: Tokenless Tenure</option>
-        </select>
-        <button type="button" class="btn-ghost" id="btn-clear-filters">Reset</button>
+    <section class="controls-bar" id="radar-controls" aria-label="Filters and sorting">
+      <input type="search" id="q-search" class="input-search" placeholder="Search protocol or chain (/)" autocomplete="off">
+      <div class="seg-group" id="cohort-pills" role="group" aria-label="Cohort filter">
+        <button type="button" class="seg active" data-cohort="all">All 174</button>
+        <button type="button" class="seg" data-cohort="watchlist">Watchlist 40/40</button>
+        <button type="button" class="seg" data-cohort="early">Early &lt;$50M</button>
+        <button type="button" class="seg" data-cohort="farm">FARM Only</button>
+        <button type="button" class="seg" data-cohort="pinned">Pinned (<span id="pin-count">0</span>)</button>
       </div>
-      <div class="active-filter-bar" id="active-filter-bar"></div>
+      <button type="button" class="chip-btn" id="btn-inflow" data-sig="inflow">7d &gt; 0%</button>
+      <button type="button" class="chip-btn" id="btn-lowgas" data-sig="lowgas">Gas &le;$12</button>
+      <select id="sel-category" aria-label="Sector filter"><option value="">All Sectors (0.23x)</option></select>
+      <select id="sel-chain" aria-label="Chain filter"><option value="">All Chains</option></select>
+      <select id="sel-sort" aria-label="Sort order">
+        <option value="implied_desc">Sort: Implied FDV</option>
+        <option value="ev_desc">Sort: Odds-Weighted EV</option>
+        <option value="net_desc">Sort: Net EV / $10k</option>
+        <option value="hr_desc">Sort: Net $/Hour</option>
+        <option value="tvl_desc">Sort: TVL</option>
+        <option value="odds_desc">Sort: Token Odds</option>
+        <option value="change_desc">Sort: 7d Growth</option>
+        <option value="age_desc">Sort: Tenure</option>
+      </select>
+      <button type="button" class="btn-outline" id="btn-clear-filters">Reset</button>
+      <span class="row-counter mono" id="row-counter">174 / 174</span>
     </section>
+
+    <div class="filter-notice hidden" id="filter-notice"></div>
 
     <main class="workspace" id="main-workspace">
-      <div class="table-card" id="board-container"></div>
-      <aside class="detail-drawer hidden" id="detail-drawer" aria-label="Protocol valuation and farming dossier"></aside>
+      <div class="panel" id="board-container"></div>
+      <aside class="dossier-panel hidden" id="detail-drawer" aria-label="Protocol valuation and farm dossier"></aside>
     </main>
   </div>
-
   <script src="../data.js"></script>
   <script src="app.js"></script>
 </body>
