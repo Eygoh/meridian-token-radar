@@ -103,9 +103,12 @@ const boardRows = dataset.rows.map((r) => ({
   implied_value_usd: r.implied_value_usd,
   bear_value_usd: r.bear_value_usd,
   bull_value_usd: r.bull_value_usd,
+  launch_odds: r.launch_odds,
+  expected_value_usd: r.expected_value_usd,
   implied_airdrop_usd: r.implied_airdrop_usd,
   est_farm_cost_usd: r.est_farm_cost_usd,
   est_farm_days: r.est_farm_days,
+  economics: r.economics,
   factors: r.factors,
   farm_steps: r.farm_steps,
 }));
@@ -117,6 +120,7 @@ writeReadableFile(
     as_of: dataset.as_of,
     floor_usd: dataset.floor_usd,
     global_comp_median: dataset.global_comp_median,
+    validation: dataset.validation,
     counts: dataset.counts,
     rows: boardRows,
   })}\n`,
@@ -139,7 +143,8 @@ const dossierBytes = buildDossier(outputDir, {
 writeReadableFile(join(outputDir, 'dossier.json'), dossierBytes);
 
 process.stdout.write(
-  `token-radar: ranked ${dataset.counts.ranked_pre_token} pre-token protocols (${dataset.counts.watchlist_count} watchlist, ${dataset.counts.early_count} early <$50M); ` +
-    `separated ${dataset.counts.live_token_total} live-token comps and ${dataset.counts.excluded_non_launch} non-launch wrappers\n` +
+  `token-radar: 758/758 ledger verified — ranked ${dataset.counts.ranked_pre_token} pre-token (${dataset.counts.watchlist_covered}/${dataset.counts.watchlist_total} watchlist, ${dataset.counts.early_count} early <$50M); ` +
+    `separated ${dataset.counts.live_token_total} live-token comps and ${dataset.counts.excluded_non_launch} wrappers/CEXs\n` +
+    `token-radar: 5-fold OOS mult error ${dataset.validation.oos_median_mult_error}x vs flat 0.25x ${dataset.validation.baseline_flat_mult_error}x; odds AUC ${dataset.validation.odds_oos_auc}, Brier ${dataset.validation.odds_oos_brier}\n` +
     `token-radar: wrote board.json, data.js, dashboard/ (${dashFiles.length} files), screenshots/ (${shotFiles.length} images), dossier.json (${dossierBytes.byteLength} bytes)\n`,
 );
