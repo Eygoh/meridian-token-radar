@@ -25,9 +25,12 @@
     pinned: {},
     compare: [],
     limit: 60,
+    ticketUsd: 10000,
     params: Object.assign({}, DEFAULTS),
     rows: [],
   };
+
+  function fmtTicket(t) { return t >= 1000 ? '$' + (t / 1000) + 'k' : '$' + t; }
 
   function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
@@ -78,11 +81,19 @@
     const bull = Math.max(implied, Math.round(baseRow.tvl_usd * q75Mult * mod));
     const expectedVal = Math.max(1, Math.round(implied * baseRow.launch_odds));
     const airdrop = Math.max(1, Math.round(implied * params.airdrop_pct));
-    const gross10k = Math.max(1, Math.round((airdrop * 10000) / Math.max(1e6, baseRow.tvl_usd)));
-    const oddsEv10k = Math.round(gross10k * baseRow.launch_odds);
-    const netEv10k = oddsEv10k - baseRow.economics.gas_slippage_usd - baseRow.economics.opp_cost_usd;
-    const netHr = Math.round(netEv10k / Math.max(0.5, baseRow.economics.active_hours));
-    const verdict = netEv10k >= 60 && netHr >= 25 ? 'FARM' : netEv10k >= 10 ? 'WATCH' : 'SKIP';
+    const tkt = state.ticketUsd || 10000;
+    const share = tkt / (Math.max(1e6, baseRow.tvl_usd) + tkt);
+    const grossTkt = Math.max(1, Math.round(airdrop * share));
+    const oddsEvTkt = Math.round(grossTkt * baseRow.launch_odds);
+    const fixedGas = baseRow.economics.fixed_gas_usd !== undefined ? baseRow.economics.fixed_gas_usd : Math.max(1, baseRow.economics.gas_slippage_usd - 5);
+    const slipBps = baseRow.economics.slippage_bps !== undefined ? baseRow.economics.slippage_bps : 6;
+    const gasSlipTkt = fixedGas + Math.max(1, Math.round((tkt * slipBps) / 10000));
+    const oppTkt = Math.round(tkt * 0.015 * (baseRow.est_farm_days / 365));
+    const netEvTkt = oddsEvTkt - gasSlipTkt - oppTkt;
+    const netHr = Math.round(netEvTkt / Math.max(0.5, baseRow.economics.active_hours));
+    const minNet = Math.max(18, Math.round(tkt * 0.006));
+    const minHr = tkt <= 2500 ? 18 : tkt >= 50000 ? 45 : 25;
+    const verdict = netEvTkt >= minNet && netHr >= minHr ? 'FARM' : netEvTkt >= Math.round(tkt * 0.001) ? 'WATCH' : 'SKIP';
 
     return Object.assign({}, baseRow, {
       implied_value_usd: implied,
@@ -90,11 +101,14 @@
       bull_value_usd: bull,
       expected_value_usd: expectedVal,
       implied_airdrop_usd: airdrop,
-      airdrop_per_10k_usd: gross10k,
+      airdrop_per_10k_usd: grossTkt,
+      est_farm_cost_usd: gasSlipTkt,
       economics: Object.assign({}, baseRow.economics, {
-        gross_ev_10k_usd: gross10k,
-        odds_weighted_ev_10k_usd: oddsEv10k,
-        net_ev_10k_usd: netEv10k,
+        gross_ev_10k_usd: grossTkt,
+        odds_weighted_ev_10k_usd: oddsEvTkt,
+        gas_slippage_usd: gasSlipTkt,
+        opp_cost_usd: oppTkt,
+        net_ev_10k_usd: netEvTkt,
         net_usd_per_hour: netHr,
         verdict: verdict,
       }),
@@ -110,21 +124,23 @@
   }
 
   function recomputeBoard() {
-    const same =
+    const sameParams =
       Math.abs(state.params.multiple_scale - DEFAULTS.multiple_scale) < 1e-6 &&
       Math.abs(state.params.scale_elasticity - DEFAULTS.scale_elasticity) < 1e-6 &&
       Math.abs(state.params.growth_weight - DEFAULTS.growth_weight) < 1e-6 &&
       Math.abs(state.params.tenure_gain - DEFAULTS.tenure_gain) < 1e-6 &&
       Math.abs(state.params.airdrop_pct - DEFAULTS.airdrop_pct) < 1e-6;
-    if (same) {
+    if (sameParams && state.ticketUsd === 10000) {
       state.rows = DATA.rows.map(function (r) { return Object.assign({}, r); });
       return;
     }
     const next = DATA.rows.map(function (r) { return evaluateProtocolClient(r, state.params); });
-    next.sort(function (a, b) {
-      return b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1);
-    });
-    next.forEach(function (r, i) { r.rank = i + 1; });
+    if (!sameParams) {
+      next.sort(function (a, b) {
+        return b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1);
+      });
+      next.forEach(function (r, i) { r.rank = i + 1; });
+    }
     state.rows = next;
   }
 
@@ -177,17 +193,17 @@
       '<div class="ev-cell">' +
         '<span class="ev-kicker">Held-Out Value Proof (n=' + v.live_defi_sample + ')</span>' +
         '<span class="ev-main">&times;' + v.oos_median_mult_error.toFixed(2) + ' <em>&minus;' + v.relative_improvement_pct.toFixed(1) + '% vs &times;' + v.baseline_flat_mult_error.toFixed(2) + '</em></span>' +
-        '<span class="ev-sub">5-fold blind miss vs flat 0.25x &middot; Temporal walk-forward <strong>&times;' + v.walk_forward_mult_error.toFixed(2) + '</strong></span>' +
+        '<span class="ev-sub">5-fold blind &middot; Walk-fwd <strong>&times;' + v.walk_forward_mult_error.toFixed(2) + '</strong> &middot; ' + (v.bootstrap_trials || 200) + 'x peer bootstrap CIs</span>' +
       '</div>' +
       '<div class="ev-cell">' +
-        '<span class="ev-kicker">Peer Token Odds (n=' + v.odds_defi_sample + ')</span>' +
-        '<span class="ev-main">AUC ' + v.odds_oos_auc.toFixed(3) + ' <em>Brier ' + v.odds_oos_brier.toFixed(3) + '</em></span>' +
-        '<span class="ev-sub">5-fold L2 logistic odds &middot; Formula: TVL &times; Comp &times; Scale &times; Flow &times; Tenure</span>' +
+        '<span class="ev-kicker">Peer Token Odds (5-Fold OOS)</span>' +
+        '<span class="ev-main">AUC ' + (v.clean_defi_odds_auc || v.odds_oos_auc).toFixed(3) + ' <em>DeFi (' + v.odds_oos_auc.toFixed(3) + ' all)</em></span>' +
+        '<span class="ev-sub">Brier ' + v.odds_oos_brier.toFixed(3) + ' &middot; L2 logistic on sector + chain propensity &amp; tenure</span>' +
       '</div>' +
       '<div class="ev-cell">' +
-        '<span class="ev-kicker">Active View Economics (' + visible.length + ' rows)</span>' +
+        '<span class="ev-kicker">Active View (' + visible.length + ' rows @ ' + fmtTicket(state.ticketUsd) + ')</span>' +
         '<span class="ev-main">' + fmtUsd(visFdv) + ' <em>' + farmN + ' FARM</em></span>' +
-        '<span class="ev-sub">Odds-wtd EV ' + fmtUsd(visEv) + ' &middot; FARM requires &ge;$60/$10k &amp; &ge;$25/hr net</span>' +
+        '<span class="ev-sub">Odds-wtd EV ' + fmtUsd(visEv) + ' &middot; Self-diluting share net of gas &amp; bps</span>' +
       '</div>';
   }
 
@@ -201,7 +217,7 @@
       '<div class="cmp-grid">' + items.map(function (r) {
         return '<div class="cmp-box"><div style="display:flex;justify-content:space-between"><strong>#' + r.rank + ' ' + esc(r.name) + '</strong><span class="pill-tag v-' + r.economics.verdict + '">' + r.economics.verdict + '</span></div>' +
           '<div class="muted">' + esc(r.category) + ' &middot; ' + esc(r.primary_chain) + ' &middot; TVL ' + fmtUsd(r.tvl_usd) + '</div>' +
-          '<div class="mono" style="margin-top:3px">FDV <strong>' + fmtUsd(r.implied_value_usd) + '</strong> &middot; Odds <strong>' + Math.round(r.launch_odds * 100) + '%</strong> &middot; Net <strong class="pos">' + fmtUsd(r.economics.net_ev_10k_usd) + '/$10k</strong> (' + fmtUsd(r.economics.net_usd_per_hour) + '/hr)</div></div>';
+          '<div class="mono" style="margin-top:3px">FDV <strong>' + fmtUsd(r.implied_value_usd) + '</strong> &middot; Odds <strong>' + Math.round(r.launch_odds * 100) + '%</strong> &middot; Net <strong class="pos">' + fmtUsd(r.economics.net_ev_10k_usd) + '/' + fmtTicket(state.ticketUsd) + '</strong> (' + fmtUsd(r.economics.net_usd_per_hour) + '/hr)</div></div>';
       }).join('') + '</div>';
     document.getElementById('btn-clear-cmp').addEventListener('click', function () { state.compare = []; render(); });
   }
@@ -261,7 +277,8 @@
       return '<tr class="radar-row" data-slug="' + esc(r.slug) + '">' +
         '<td><div class="rk-wrap"><span class="rk-num ' + (r.rank <= 10 ? 'rk-top' : '') + '">#' + r.rank + '</span>' +
         '<button type="button" class="mini-act ' + (state.pinned[r.slug] ? 'on' : '') + '" data-pin="' + esc(r.slug) + '" title="Pin">&#9733;</button>' +
-        '<button type="button" class="mini-act ' + (state.compare.indexOf(r.slug) !== -1 ? 'cmp-on' : '') + '" data-cmp="' + esc(r.slug) + '" title="Compare">&#8644;</button></div></td>' +
+        '<button type="button" class="mini-act ' + (state.compare.indexOf(r.slug) !== -1 ? 'cmp-on' : '') + '" data-cmp="' + esc(r.slug) + '" title="Compare">&#8644;</button></div>' +
+        '<div class="sub-num">CI ' + (r.rank_p10 || r.rank) + '&ndash;' + (r.rank_p90 || r.rank) + '</div></td>' +
         '<td><div class="p-title">' + esc(r.name) + ' ' + cTag + sTag + '</div><div class="p-meta">' + esc(r.category) + ' &middot; ' + chainsTxt + ' &middot; records no token</div></td>' +
         '<td class="r num"><div><strong>' + fmtUsd(r.tvl_usd) + '</strong></div><div class="sub-num ' + chgCls + '">' + fmtPct(r.change_7d) + ' 7d</div></td>' +
         '<td class="r num">' + fmtAge(r.age_days) + '</td>' +
@@ -270,7 +287,7 @@
         '<div class="bar-track"><div class="bar-band" style="left:' + bearX + '%;width:' + Math.max(3, bullX - bearX) + '%"></div><div class="bar-fill" style="width:' + baseW + '%"></div></div>' +
         '<div class="sub-num">Bear ' + fmtUsd(r.bear_value_usd) + ' &ndash; Bull ' + fmtUsd(r.bull_value_usd) + '</div></td>' +
         '<td><div style="display:flex;align-items:center;gap:6px"><span class="pill-tag v-' + ec.verdict + '">' + ec.verdict + '</span>' +
-        '<span class="mono ' + (ec.net_ev_10k_usd >= 0 ? 'pos' : 'neg') + '" style="font-weight:700">Net ' + fmtUsd(ec.net_ev_10k_usd) + '/$10k</span>' +
+        '<span class="mono ' + (ec.net_ev_10k_usd >= 0 ? 'pos' : 'neg') + '" style="font-weight:700">Net ' + fmtUsd(ec.net_ev_10k_usd) + '/' + fmtTicket(state.ticketUsd) + '</span>' +
         '<span class="mono muted">(' + fmtUsd(ec.net_usd_per_hour) + '/hr)</span></div>' +
         '<div class="p-meta">~$' + r.est_farm_cost_usd + ' gas+slip &middot; ' + r.est_farm_days + 'd (' + ec.active_hours + 'h) on ' + esc(r.primary_chain) + '</div></td></tr>';
     }).join('');
@@ -280,13 +297,13 @@
 
     document.getElementById('board-container').innerHTML =
       '<table class="radar-table"><thead><tr>' +
-      '<th class="sortable" data-sort="implied_desc">Rank' + mk('implied_desc') + '</th>' +
+      '<th class="sortable" data-sort="implied_desc">Rank (80% CI)' + mk('implied_desc') + '</th>' +
       '<th>Protocol &amp; Sector</th>' +
       '<th class="r sortable" data-sort="tvl_desc">TVL &amp; 7d' + mk('tvl_desc') + '</th>' +
       '<th class="r sortable" data-sort="age_desc">Tenure' + mk('age_desc') + '</th>' +
       '<th class="r sortable" data-sort="odds_desc">Token Odds' + mk('odds_desc') + '</th>' +
       '<th class="sortable" data-sort="implied_desc">Implied Launch FDV (Bear&ndash;Bull)' + mk('implied_desc') + '</th>' +
-      '<th class="sortable" data-sort="net_desc">Net Farm Verdict ($10k &middot; $/hr &middot; Cost &amp; Time)' + mk('net_desc') + '</th>' +
+      '<th class="sortable" data-sort="net_desc">Net Farm Verdict (' + fmtTicket(state.ticketUsd) + ' &middot; $/hr &middot; Cost &amp; Time)' + mk('net_desc') + '</th>' +
       '</tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
       '<div class="pager"><span>Shortcuts: <code>/</code> search &middot; <code>j/k</code> step rows &middot; <code>Esc</code> close detail &middot; click any row for peer size-curve &amp; 6-step farm playbook</span>' + more + '</div>';
 
@@ -363,7 +380,7 @@
     drawer.innerHTML =
       '<div class="dos-head"><div>' +
         '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
-          '<span class="mono" style="font-weight:700;color:var(--emerald)">RANK #' + row.rank + '</span>' +
+          '<span class="mono" style="font-weight:700;color:var(--emerald)">RANK #' + row.rank + ' (CI #' + (row.rank_p10 || row.rank) + '&ndash;#' + (row.rank_p90 || row.rank) + ')</span>' +
           (row.cohort === 'watchlist' ? '<span class="pill-tag tag-wl">Watchlist 40/40 (&ge;$50M)</span>' : '<span class="pill-tag tag-early">Early Discovery (&lt;$50M)</span>') +
           '<span class="pill-tag v-' + ec.verdict + '">Verdict: ' + ec.verdict + '</span>' +
           '<span class="muted" style="font-size:12px">Records no token &middot; <code>' + esc(row.slug) + '</code> &middot; ' + esc(row.category) + ' &middot; Listed ' + esc(row.listed_at || 'unreported') + '</span>' +
@@ -376,16 +393,16 @@
           '<div class="s-box"><div class="s-lbl">Implied Launch FDV</div><div class="s-val">' + fmtUsd(row.implied_value_usd) + '</div><div class="s-sub">Bear ' + fmtUsd(row.bear_value_usd) + ' &ndash; Bull ' + fmtUsd(row.bull_value_usd) + '</div></div>' +
           '<div class="s-box"><div class="s-lbl">Token Odds &amp; Stepped EV</div><div class="s-val" style="color:var(--cobalt)">' + Math.round(row.launch_odds * 100) + '% P(token)</div><div class="s-sub">Odds-Wtd EV ' + fmtUsd(row.expected_value_usd) + '</div></div>' +
           '<div class="s-box"><div class="s-lbl">Protocol TVL &amp; 7d Flow</div><div class="s-val">' + fmtUsd(row.tvl_usd) + '</div><div class="s-sub">' + row.factors.effective_multiple.toFixed(2) + 'x eff. &middot; ' + fmtPct(row.change_7d) + ' 7d</div></div>' +
-          '<div class="s-box"><div class="s-lbl">Net Farm EV ($10k)</div><div class="s-val ' + (ec.net_ev_10k_usd >= 0 ? 'pos' : 'neg') + '">' + fmtUsd(ec.net_ev_10k_usd) + ' (' + fmtUsd(ec.net_usd_per_hour) + '/hr)</div><div class="s-sub">Min ticket $' + ec.ticket_usd.toLocaleString('en-US') + ' &middot; ' + ec.active_hours + 'h active</div></div>' +
+          '<div class="s-box"><div class="s-lbl">Net Farm EV (' + fmtTicket(state.ticketUsd) + ')</div><div class="s-val ' + (ec.net_ev_10k_usd >= 0 ? 'pos' : 'neg') + '">' + fmtUsd(ec.net_ev_10k_usd) + ' (' + fmtUsd(ec.net_usd_per_hour) + '/hr)</div><div class="s-sub">Min ticket $' + ec.ticket_usd.toLocaleString('en-US') + ' &middot; ' + ec.active_hours + 'h active</div></div>' +
         '</div>' +
 
         '<div class="sec-title"><span>Fitted Size Curve vs Live Peers (Blue = ' + esc(row.category) + ', Green = FDV, Ring = Odds EV)</span></div>' +
         '<div class="card-inset">' + renderSizeCurveSvg(row) + '<div class="muted" style="font-size:11px;margin-top:2px">Peers: ' + peerTxt + '</div></div>' +
 
-        '<div class="sec-title"><span>Factor Attribution &amp; $10k Net Farm Waterfall</span><span class="mono">' + row.factors.effective_multiple.toFixed(3) + 'x TVL</span></div>' +
+        '<div class="sec-title"><span>Factor Attribution &amp; ' + fmtTicket(state.ticketUsd) + ' Net Farm Waterfall</span><span class="mono">' + row.factors.effective_multiple.toFixed(3) + 'x TVL</span></div>' +
         '<div class="card-inset mono">' +
           '<div class="eq-row"><span>Comp ' + row.factors.sector_multiple.toFixed(2) + 'x &times; Scale ' + row.factors.scale_factor.toFixed(2) + 'x &times; Flow ' + row.factors.growth_factor.toFixed(2) + 'x &times; Tenure ' + row.factors.tenure_factor.toFixed(2) + 'x &times; Chains ' + row.factors.chain_factor.toFixed(2) + 'x</span><strong>' + fmtUsd(row.implied_value_usd) + '</strong></div>' +
-          '<div class="eq-row"><span>Gross $10k Share (+' + fmtUsd(ec.gross_ev_10k_usd) + ') &times; ' + Math.round(row.launch_odds * 100) + '% Odds</span><span>' + fmtUsd(ec.odds_weighted_ev_10k_usd) + '</span></div>' +
+          '<div class="eq-row"><span>Gross ' + fmtTicket(state.ticketUsd) + ' Share (+' + fmtUsd(ec.gross_ev_10k_usd) + ') &times; ' + Math.round(row.launch_odds * 100) + '% Odds</span><span>' + fmtUsd(ec.odds_weighted_ev_10k_usd) + '</span></div>' +
           '<div class="eq-row"><span>&minus; 6-Step Gas/Slippage ($' + ec.gas_slippage_usd + ') &minus; Hurdle Spread ($' + ec.opp_cost_usd + ')</span><strong class="' + (ec.net_ev_10k_usd >= 0 ? 'pos' : 'neg') + '">Net ' + fmtUsd(ec.net_ev_10k_usd) + ' (' + fmtUsd(ec.net_usd_per_hour) + '/hr)</strong></div>' +
         '</div>' +
       '</div>' +
@@ -475,6 +492,9 @@
     document.querySelectorAll('#cohort-pills .seg').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-cohort') === state.cohort);
     });
+    document.querySelectorAll('#ticket-pills .seg').forEach(function (b) {
+      b.classList.toggle('active', parseInt(b.getAttribute('data-ticket'), 10) === state.ticketUsd);
+    });
     document.getElementById('btn-inflow').classList.toggle('active', state.signals.inflow);
     document.getElementById('btn-lowgas').classList.toggle('active', state.signals.lowgas);
   }
@@ -490,6 +510,10 @@
     if (sp.get('lowgas') === '1') state.signals.lowgas = true;
     if (sp.get('slug')) state.selectedSlug = sp.get('slug');
     if (sp.get('cmp')) state.compare = sp.get('cmp').split(',').filter(Boolean).slice(0, 3);
+    if (sp.get('ticket')) {
+      const t = parseInt(sp.get('ticket'), 10);
+      if (t > 0) { state.ticketUsd = t; recomputeBoard(); }
+    }
     document.getElementById('q-search').value = state.query;
     document.getElementById('sel-category').value = state.category;
     document.getElementById('sel-chain').value = state.chain;
@@ -508,6 +532,14 @@
     document.getElementById('btn-export-csv').addEventListener('click', exportCsv);
     document.getElementById('toggle-sandbox').addEventListener('click', function () {
       document.getElementById('sandbox-panel').classList.toggle('hidden');
+    });
+    document.getElementById('ticket-pills').addEventListener('click', function (e) {
+      const b = e.target.closest('[data-ticket]');
+      if (!b) return;
+      state.ticketUsd = parseInt(b.getAttribute('data-ticket'), 10) || 10000;
+      recomputeBoard();
+      syncButtons();
+      render();
     });
     document.getElementById('cohort-pills').addEventListener('click', function (e) {
       const b = e.target.closest('[data-cohort]');

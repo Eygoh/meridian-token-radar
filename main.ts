@@ -90,6 +90,7 @@ if (gateError !== null) {
 
 const boardRows = dataset.rows.map((r) => ({
   rank: r.rank,
+  rank_ci: [r.rank_p10, r.rank_p90],
   slug: r.slug,
   name: r.name,
   category: r.raw_category,
@@ -145,6 +146,6 @@ writeReadableFile(join(outputDir, 'dossier.json'), dossierBytes);
 process.stdout.write(
   `token-radar: 758/758 ledger verified — ranked ${dataset.counts.ranked_pre_token} pre-token (${dataset.counts.watchlist_covered}/${dataset.counts.watchlist_total} watchlist, ${dataset.counts.early_count} early <$50M); ` +
     `separated ${dataset.counts.live_token_total} live-token comps and ${dataset.counts.excluded_non_launch} wrappers/CEXs\n` +
-    `token-radar: 5-fold OOS mult error ${dataset.validation.oos_median_mult_error}x vs flat 0.25x ${dataset.validation.baseline_flat_mult_error}x; odds AUC ${dataset.validation.odds_oos_auc}, Brier ${dataset.validation.odds_oos_brier}\n` +
+    `token-radar: 5-fold OOS mult error ${dataset.validation.oos_median_mult_error}x vs flat 0.25x ${dataset.validation.baseline_flat_mult_error}x; odds AUC ${dataset.validation.odds_oos_auc} (clean DeFi ${dataset.validation.clean_defi_odds_auc}), Brier ${dataset.validation.odds_oos_brier}\n` +
     `token-radar: wrote board.json, data.js, dashboard/ (${dashFiles.length} files), screenshots/ (${shotFiles.length} images), dossier.json (${dossierBytes.byteLength} bytes)\n`,
 );

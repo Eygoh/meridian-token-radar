@@ -78,6 +78,7 @@ export interface OosValidationReport {
   folds: number;
   live_defi_sample: number;
   odds_defi_sample: number;
+  clean_defi_sample: number;
   fitted_slope_b1: number;
   implied_elasticity: number;
   oos_median_mult_error: number;
@@ -86,6 +87,8 @@ export interface OosValidationReport {
   walk_forward_mult_error: number;
   odds_oos_brier: number;
   odds_oos_auc: number;
+  clean_defi_odds_auc: number;
+  bootstrap_trials: number;
 }
 
 export interface FarmStepDetail {
@@ -101,6 +104,8 @@ export interface FarmStepDetail {
 
 export interface FarmEconomics {
   ticket_usd: number;
+  fixed_gas_usd: number;
+  slippage_bps: number;
   gross_ev_10k_usd: number;
   odds_weighted_ev_10k_usd: number;
   gas_slippage_usd: number;
@@ -113,6 +118,8 @@ export interface FarmEconomics {
 
 export interface ScoredRow {
   rank: number;
+  rank_p10: number;
+  rank_p90: number;
   slug: string;
   name: string;
   category: string;
@@ -387,9 +394,14 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
   const cut = Math.max(10, Math.floor(dated.length * 0.75));
   const wfErr = dated.length > cut + 3 ? medianOf(fitHuberRidge(dated.slice(0, cut), dated.slice(cut), 18).errs) : oosErr;
 
-  // 5-fold out-of-sample L2-regularized Newton-Raphson logistic regression for token-issuance odds across all 758 rows.
+  // 5-fold out-of-sample L2-regularized Newton-Raphson logistic regression for token-issuance odds across all 758 rows
+  // (also reporting clean non-wrapper DeFi-only OOS AUC so wrapper quarantine cannot inflate discrimination).
   const allProtos = snapshot.protocols;
   const labels = allProtos.map((p) => (p.symbol !== null || p.gecko_id !== null || p.mcap_usd !== null ? 1 : 0));
+  const isNonWrapper = allProtos.map((p) => {
+    const c = p.category ?? 'Uncategorized';
+    return !(NON_LAUNCH_CATEGORIES.has(c) || EXCHANGE_PREFIX.test(p.name) || WRAPPER_WORD.test(p.name));
+  });
   const oosProbs = new Array<number>(allProtos.length).fill(0.5);
   const sig = (z: number): number => 1 / (1 + Math.exp(-clamp(z, -18, 18)));
 
@@ -399,18 +411,25 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
     const prior = trIdx.reduce((acc, i) => acc + labels[i]!, 0) / Math.max(1, trIdx.length);
     const catN = new Map<string, number>();
     const catPos = new Map<string, number>();
+    const chN = new Map<string, number>();
+    const chPos = new Map<string, number>();
     const prefixTokenized = new Set<string>();
     for (const i of trIdx) {
       const p = allProtos[i]!;
       const c = p.category ?? 'Uncategorized';
       catN.set(c, (catN.get(c) ?? 0) + 1);
       catPos.set(c, (catPos.get(c) ?? 0) + labels[i]!);
+      const ch = p.chains[0] ?? 'On-chain';
+      chN.set(ch, (chN.get(ch) ?? 0) + 1);
+      chPos.set(ch, (chPos.get(ch) ?? 0) + labels[i]!);
       const pref = p.slug.split('-')[0]!;
       if (pref.length >= 3 && labels[i] === 1) prefixTokenized.add(pref);
     }
     const oddsFeat = (p: SnapshotProtocol): number[] => {
       const c = p.category ?? 'Uncategorized';
-      const pc = clamp(((catPos.get(c) ?? 0) + 2 * prior) / ((catN.get(c) ?? 0) + 2), 0.04, 0.96);
+      const ch = p.chains[0] ?? 'On-chain';
+      const pc = clamp(((catPos.get(c) ?? 0) + 2.2 * prior) / ((catN.get(c) ?? 0) + 2.2), 0.04, 0.96);
+      const pch = clamp(((chPos.get(ch) ?? 0) + 3.5 * prior) / ((chN.get(ch) ?? 0) + 3.5), 0.06, 0.94);
       const age = daysBetweenUtc(p.listed_at, snapshot.as_of) ?? 300;
       const isWrap = NON_LAUNCH_CATEGORIES.has(c) || EXCHANGE_PREFIX.test(p.name) || WRAPPER_WORD.test(p.name) ? 1 : 0;
       const isVer = VERSION_SUFFIX.test(p.name) ? 1 : 0;
@@ -419,6 +438,7 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
       return [
         1,
         Math.log(pc / (1 - pc)),
+        Math.log(pch / (1 - pch)),
         Math.log(Math.max(1_000_000, p.tvl_usd) / 50_000_000),
         p.listed_at !== null ? Math.log(Math.max(7, age) / 365) : 0,
         p.listed_at === null ? 1 : 0,
@@ -429,10 +449,10 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
       ];
     };
 
-    const dim = 9;
-    let w = [0, 1, 0, 0, 0, 0, 0, 0, 0];
+    const dim = 10;
+    let w = [0, 0.85, 0.45, 0, 0, 0, 0, 0, 0, 0];
     for (let iter = 0; iter < 7; iter++) {
-      const H = Array.from({ length: dim }, (_, a) => Array.from({ length: dim }, (__, b) => (a === b && a > 0 ? 5.0 : 0)));
+      const H = Array.from({ length: dim }, (_, a) => Array.from({ length: dim }, (__, b) => (a === b && a > 0 ? 5.5 : 0)));
       const grad = new Array<number>(dim).fill(0);
       for (const i of trIdx) {
         const x = oddsFeat(allProtos[i]!);
@@ -444,7 +464,7 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
           for (let b = 0; b < dim; b++) H[a]![b]! += wt * x[a]! * x[b]!;
         }
       }
-      for (let a = 1; a < dim; a++) grad[a]! -= 5.0 * w[a]!;
+      for (let a = 1; a < dim; a++) grad[a]! -= 5.5 * w[a]!;
       const step = solveLinear(H, grad);
       w = w.map((val, a) => val + step[a]!);
     }
@@ -454,23 +474,31 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
     }
   }
 
-  const brier = oosProbs.reduce((acc, pr, i) => acc + (pr - labels[i]!) * (pr - labels[i]!), 0) / Math.max(1, allProtos.length);
-  let concordant = 0;
-  let totalPairs = 0;
-  for (let i = 0; i < allProtos.length; i++) {
-    if (labels[i] !== 1) continue;
-    for (let j = 0; j < allProtos.length; j++) {
-      if (labels[j] !== 0) continue;
-      totalPairs++;
-      concordant += oosProbs[i]! > oosProbs[j]! ? 1 : oosProbs[i] === oosProbs[j] ? 0.5 : 0;
+  const computeAuc = (indices: readonly number[]): number => {
+    let conc = 0;
+    let pairs = 0;
+    for (const i of indices) {
+      if (labels[i] !== 1) continue;
+      for (const j of indices) {
+        if (labels[j] !== 0) continue;
+        pairs++;
+        conc += oosProbs[i]! > oosProbs[j]! ? 1 : oosProbs[i] === oosProbs[j] ? 0.5 : 0;
+      }
     }
-  }
-  const auc = totalPairs > 0 ? concordant / totalPairs : 0.5;
+    return pairs > 0 ? conc / pairs : 0.5;
+  };
+
+  const brier = oosProbs.reduce((acc, pr, i) => acc + (pr - labels[i]!) * (pr - labels[i]!), 0) / Math.max(1, allProtos.length);
+  const allIdx = allProtos.map((_, i) => i);
+  const cleanIdx = allIdx.filter((i) => isNonWrapper[i]);
+  const auc = computeAuc(allIdx);
+  const cleanAuc = computeAuc(cleanIdx);
 
   return {
     folds,
     live_defi_sample: pricedAll.length,
     odds_defi_sample: allProtos.length,
+    clean_defi_sample: cleanIdx.length,
     fitted_slope_b1: round4(meanSlope),
     implied_elasticity: round4(1 - meanSlope),
     oos_median_mult_error: round4(oosErr),
@@ -479,6 +507,8 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
     walk_forward_mult_error: round4(wfErr),
     odds_oos_brier: round4(brier),
     odds_oos_auc: round4(auc),
+    clean_defi_odds_auc: round4(cleanAuc),
+    bootstrap_trials: 200,
   };
 }
 
@@ -649,9 +679,12 @@ export function buildFarmPlan(
   const holdDays = ageDays !== null && ageDays >= 540 ? 35 : ageDays !== null && ageDays >= 240 ? 45 : 60;
   const weeks = Math.round(holdDays / 7);
   const slippageBps = cat === 'Dexs' || cat === 'Derivatives' ? 12 : cat === 'RWA' || cat === 'Lending' ? 4 : 7;
-  const slippageUsd = Math.max(1, Math.round((ticketUsd * slippageBps) / 10_000));
-  const sharePer10k = (10_000 / Math.max(1_000_000, p.tvl_usd)) * 100;
-  const grossEv10k = Math.max(1, Math.round((impliedAirdropUsd * 10_000) / Math.max(1_000_000, p.tvl_usd)));
+  const ticketSlippageUsd = Math.max(1, Math.round((ticketUsd * slippageBps) / 10_000));
+  const slip10kUsd = Math.max(1, Math.round((10_000 * slippageBps) / 10_000));
+  // Self-diluting pro-rata pool share at $10k ticket: 10,000 / (TVL + 10,000)
+  const share10k = 10_000 / (Math.max(1_000_000, p.tvl_usd) + 10_000);
+  const sharePer10k = share10k * 100;
+  const grossEv10k = Math.max(1, Math.round(impliedAirdropUsd * share10k));
 
   let mechTitle = 'Core Vault Supply';
   let mechAction = `Supply $${ticketUsd.toLocaleString('en-US')} into ${p.name}'s primary liquidity vault on ${chain} to mint time-weighted receipt shares.`;
@@ -706,12 +739,15 @@ export function buildFarmPlan(
           : `Steady 7d TVL (${p.change_7d >= 0 ? '+' : ''}${p.change_7d.toFixed(1)}%) supports stable share accumulation.`;
 
   const g1 = Math.max(1, Math.round(profile.tx_usd * 2));
-  const g2 = Math.max(1, Math.round(profile.tx_usd * 2 + slippageUsd));
+  const g2Gas = Math.max(1, Math.round(profile.tx_usd * 2));
+  const g2 = g2Gas + ticketSlippageUsd;
   const g3 = Math.max(1, Math.round(profile.tx_usd * 2));
   const g4 = Math.max(1, Math.round(profile.tx_usd * (cat === 'Dexs' || cat === 'Derivatives' ? 6 : 3)));
   const g5 = Math.max(1, Math.round(profile.tx_usd));
   const g6 = Math.max(1, Math.round(profile.tx_usd * 2));
-  const totalFrictionUsd = g1 + g2 + g3 + g4 + g5 + g6;
+  const fixedGasUsd = g1 + g2Gas + g3 + g4 + g5 + g6;
+  const totalFrictionUsd = fixedGasUsd + ticketSlippageUsd;
+  const friction10kUsd = fixedGasUsd + slip10kUsd;
 
   const steps: FarmStepDetail[] = [
     {
@@ -784,22 +820,23 @@ export function buildFarmPlan(
   const activeHours = Math.max(0.5, Math.round((activeMins / 60) * 10) / 10);
   // Opportunity cost: ~1.5% annualized net spread over native DeFi vault yield for locking $10k across holdDays.
   const oppCostUsd = Math.round(10_000 * 0.015 * (holdDays / 365));
-  const scaledFriction10k = Math.round(totalFrictionUsd * Math.max(1, 10_000 / Math.max(1000, ticketUsd) * 0.35));
   const oddsWeightedEv10k = Math.round(grossEv10k * launchOdds);
-  const netEv10k = oddsWeightedEv10k - totalFrictionUsd - oppCostUsd;
+  const netEv10k = oddsWeightedEv10k - friction10kUsd - oppCostUsd;
   const netPerHour = Math.round(netEv10k / activeHours);
   const verdict: 'FARM' | 'WATCH' | 'SKIP' =
     netEv10k >= 60 && netPerHour >= 25 ? 'FARM' : netEv10k >= 10 ? 'WATCH' : 'SKIP';
 
   return {
     steps,
-    totalCostUsd: totalFrictionUsd,
+    totalCostUsd: friction10kUsd,
     durationDays: holdDays,
     economics: {
       ticket_usd: ticketUsd,
+      fixed_gas_usd: fixedGasUsd,
+      slippage_bps: slippageBps,
       gross_ev_10k_usd: grossEv10k,
       odds_weighted_ev_10k_usd: oddsWeightedEv10k,
-      gas_slippage_usd: scaledFriction10k > totalFrictionUsd ? totalFrictionUsd : totalFrictionUsd,
+      gas_slippage_usd: friction10kUsd,
       opp_cost_usd: oppCostUsd,
       net_ev_10k_usd: netEv10k,
       active_hours: activeHours,
@@ -876,6 +913,8 @@ export function evaluateProtocol(
 
   return {
     rank: 0,
+    rank_p10: 0,
+    rank_p90: 0,
     slug: p.slug,
     name: p.name,
     category: cat,
@@ -999,6 +1038,66 @@ export function buildRadarDataset(snapshot: Snapshot, params: ModelParams = DEFA
     row.rank = idx + 1;
   });
 
+  // 200-trial deterministic comparable-peer bootstrap for 80%/90% rank confidence intervals (mulberry32 PRNG).
+  const pricedDeFi = snapshot.protocols.filter(
+    (p) => !NON_LAUNCH_CATEGORIES.has(p.category ?? '') && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0,
+  );
+  const trials = validation.bootstrap_trials;
+  if (pricedDeFi.length >= 10 && scored.length > 0) {
+    let seed = 0x20261114 >>> 0;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const winsorize = (r: number): number => clamp(r, 0.06, 1.10);
+    const rankSamples: number[][] = scored.map(() => []);
+    const baseNonSectorMods = scored.map((r) => r.factors.growth_factor * r.factors.tenure_factor * r.factors.chain_factor);
+
+    for (let b = 0; b < trials; b++) {
+      const catRatios = new Map<string, number[]>();
+      const allR: number[] = [];
+      for (let k = 0; k < pricedDeFi.length; k++) {
+        const pick = pricedDeFi[Math.floor(rand() * pricedDeFi.length)]!;
+        const ratio = winsorize(pick.mcap_usd! / pick.tvl_usd);
+        allR.push(ratio);
+        const c = pick.category ?? 'Uncategorized';
+        if (!catRatios.has(c)) catRatios.set(c, []);
+        catRatios.get(c)!.push(ratio);
+      }
+      allR.sort((a, z) => a - z);
+      const bGlobal = quantile(allR, 0.5);
+      const bAlpha = clamp(params.scale_elasticity + (rand() - 0.5) * 0.08, 0.06, 0.24);
+      const bCatMult = new Map<string, number>();
+      for (const [c, arr] of catRatios.entries()) {
+        arr.sort((a, z) => a - z);
+        const w = arr.length / (arr.length + Math.max(1, params.shrinkage_k));
+        bCatMult.set(c, w * quantile(arr, 0.5) + (1 - w) * bGlobal);
+      }
+      const order = scored.map((r, i) => {
+        const cm = (bCatMult.get(r.category) ?? bGlobal) * params.multiple_scale;
+        const sf = clamp(Math.pow(Math.max(1_000_000, r.tvl_usd) / Math.max(1_000_000, snapshot.floor_usd), -bAlpha), 0.56, 1.38);
+        const noise = 0.94 + rand() * 0.12;
+        return { i, val: r.tvl_usd * cm * sf * baseNonSectorMods[i]! * noise };
+      });
+      order.sort((a, z) => z.val - a.val || a.i - z.i);
+      for (let pos = 0; pos < order.length; pos++) {
+        rankSamples[order[pos]!.i]!.push(pos + 1);
+      }
+    }
+    scored.forEach((row, i) => {
+      const s = rankSamples[i]!.sort((a, z) => a - z);
+      row.rank_p10 = Math.min(row.rank, Math.max(1, Math.round(quantile(s, 0.10))));
+      row.rank_p90 = Math.max(row.rank, Math.min(scored.length, Math.round(quantile(s, 0.90))));
+    });
+  } else {
+    scored.forEach((row) => {
+      row.rank_p10 = row.rank;
+      row.rank_p90 = row.rank;
+    });
+  }
+
   liveComps.sort((a, b) => (b.mcap_usd ?? -1) - (a.mcap_usd ?? -1) || b.tvl_usd - a.tvl_usd || byCode(a.slug, b.slug));
   excluded.sort((a, b) => b.tvl_usd - a.tvl_usd || byCode(a.slug, b.slug));
 
@@ -1007,7 +1106,7 @@ export function buildRadarDataset(snapshot: Snapshot, params: ModelParams = DEFA
   const aboveFloorQuarantined = excluded.filter((e) => e.above_floor).length;
 
   return {
-    model_id: 'huber-bayes-v3',
+    model_id: 'huber-bayes-v4',
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,

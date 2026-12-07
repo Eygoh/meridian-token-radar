@@ -9,8 +9,8 @@ Meridian Launch Radar reads a sealed DefiLlama protocol snapshot, separates live
 ## Architecture
 
 - **`main.ts`** — Deterministic Node 22 entrypoint (standard library only). Reads `/input/snapshot.json`, validates all seven gate invariants, emits `/output/board.json`, `/output/data.js`, `/output/dashboard/`, `/output/screenshots/`, and seals `/output/dossier.json` via `vendor/makefun-board.ts`.
-- **`lib/valuation.ts`** — Partitions the 758-protocol snapshot into 174 clean pre-token candidates (40 watchlist `>=$50M` + 134 early discovery `<$50M`), 416 live-token comparables (128 priced for held-out 5-fold & temporal walk-forward validation: `3.42x` / `2.97x` median error vs `4.91x` flat `0.25x` baseline; `0.811` OOS token-odds AUC), and 168 quarantined wrappers/bridges/CEXs; runs `calibrateSectorComps()`, `evaluateProtocol()`, and `buildFarmPlan()`.
-- **`dashboard/`** — Zero-network offline desk (`index.html`, `app.css`, `app.js`) featuring multi-facet cohort/signal/category/chain filtering, live slider re-ranking via `evaluateProtocolClient()`, split-view protocol dossier with inline SVG fitted log-TVL peer size-curve scatter plots, and 6-step net-EV farming playbooks.
+- **`lib/valuation.ts`** — Partitions the 758-protocol snapshot into 174 clean pre-token candidates (40 watchlist `>=$50M` + 134 early discovery `<$50M`), 416 live-token comparables (128 priced for held-out 5-fold & temporal walk-forward validation: `3.42x` / `2.97x` median error vs `4.91x` flat `0.25x` baseline; `0.833` clean-DeFi / `0.817` all-758 OOS token-odds AUC; 200-trial comparable-peer bootstrap rank CIs), and 168 quarantined wrappers/bridges/CEXs.
+- **`dashboard/`** — Zero-network offline desk (`index.html`, `app.css`, `app.js`) featuring multi-facet cohort/signal/category/chain filtering, live `$2.5k / $10k / $50k` self-diluting farm ticket sizing, parameter sliders via `evaluateProtocolClient()`, split-view protocol dossier with inline SVG fitted log-TVL peer size-curve scatter plots, and 6-step net-EV farming playbooks.
 
 ## Run it
 
