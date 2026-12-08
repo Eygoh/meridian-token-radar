@@ -104,8 +104,11 @@ export interface FarmStepDetail {
 
 export interface FarmEconomics {
   ticket_usd: number;
+  active_float_ratio: number;
   fixed_gas_usd: number;
   slippage_bps: number;
+  breakeven_fdv_usd: number;
+  tvl_stop_usd: number;
   gross_ev_10k_usd: number;
   odds_weighted_ev_10k_usd: number;
   gas_slippage_usd: number;
@@ -664,8 +667,11 @@ function chainExecutionProfile(chains: readonly string[]): { chain: string; prof
 export function buildFarmPlan(
   p: SnapshotProtocol,
   ageDays: number | null,
+  impliedValueUsd: number,
+  bearValueUsd: number,
   impliedAirdropUsd: number,
   launchOdds: number,
+  airdropPct: number,
 ): { steps: FarmStepDetail[]; totalCostUsd: number; durationDays: number; economics: FarmEconomics } {
   const cat = p.category ?? 'Uncategorized';
   const { chain, profile } = chainExecutionProfile(p.chains);
@@ -681,8 +687,19 @@ export function buildFarmPlan(
   const slippageBps = cat === 'Dexs' || cat === 'Derivatives' ? 12 : cat === 'RWA' || cat === 'Lending' ? 4 : 7;
   const ticketSlippageUsd = Math.max(1, Math.round((ticketUsd * slippageBps) / 10_000));
   const slip10kUsd = Math.max(1, Math.round((10_000 * slippageBps) / 10_000));
-  // Self-diluting pro-rata pool share at $10k ticket: 10,000 / (TVL + 10,000)
-  const share10k = 10_000 / (Math.max(1_000_000, p.tvl_usd) + 10_000);
+
+  // Empirical active-farming float ratio: mega-TVL institutional curators/CDPs hold passive treasury TVL
+  // that does not complete secondary composability hooks, whereas early <$50M vaults have higher active float.
+  const passiveHeavy = cat === 'Risk Curators' || cat === 'CDP' || cat === 'RWA' || cat === 'Onchain Capital Allocator';
+  const activeFloatRatio = round4(
+    clamp(
+      (p.tvl_usd >= 500_000_000 ? 0.46 : p.tvl_usd >= 80_000_000 ? 0.58 : 0.74) * (passiveHeavy ? 0.88 : 1.0),
+      0.38,
+      0.82,
+    ),
+  );
+  const activeTvlUsd = Math.max(1_000_000, p.tvl_usd * activeFloatRatio);
+  const share10k = 10_000 / (activeTvlUsd + 10_000);
   const sharePer10k = share10k * 100;
   const grossEv10k = Math.max(1, Math.round(impliedAirdropUsd * share10k));
 
@@ -746,14 +763,25 @@ export function buildFarmPlan(
   const g5 = Math.max(1, Math.round(profile.tx_usd));
   const g6 = Math.max(1, Math.round(profile.tx_usd * 2));
   const fixedGasUsd = g1 + g2Gas + g3 + g4 + g5 + g6;
-  const totalFrictionUsd = fixedGasUsd + ticketSlippageUsd;
   const friction10kUsd = fixedGasUsd + slip10kUsd;
+  const oppCostUsd = Math.round(10_000 * 0.015 * (holdDays / 365));
+  const tvlStopUsd = Math.round(p.tvl_usd * 0.70);
+  const breakevenFdvUsd = Math.max(
+    100_000,
+    Math.round((friction10kUsd + oppCostUsd) / Math.max(1e-7, launchOdds * Math.max(0.01, airdropPct) * share10k)),
+  );
+  const safetyMult = (impliedValueUsd / Math.max(1, breakevenFdvUsd)).toFixed(1);
+  const multiChainNote =
+    p.chains.length > 1
+      ? `across ${p.chains.length} deployed chains (${p.chains.slice(0, 3).join(', ')})`
+      : `natively on ${chain}`;
+  const txCadenceCount = Math.max(2, Math.round(holdDays / 14));
 
   const steps: FarmStepDetail[] = [
     {
-      phase: '1 · Fund & Bridge',
-      title: 'Clean Wallet & Low-Gas Route',
-      action: `Fund a non-sybil wallet on ${chain} with $${ticketUsd.toLocaleString('en-US')} (${sharePer10k.toFixed(4)}% pool share/$10k at $${(p.tvl_usd / 1e6).toFixed(1)}M TVL; ${profile.gas_note}).`,
+      phase: '1 · Fund & Route',
+      title: 'Isolated Wallet & Low-Gas Bridge',
+      action: `Fund a dedicated wallet on ${chain} with $${ticketUsd.toLocaleString('en-US')} (${sharePer10k.toFixed(4)}% active-float share/$10k against $${(activeTvlUsd / 1e6).toFixed(1)}M active TVL; ${profile.gas_note}).`,
       cost_usd: g1,
       active_mins: 20,
       duration_label: '20m setup',
@@ -761,53 +789,53 @@ export function buildFarmPlan(
       summary: '',
     },
     {
-      phase: '2 · Primary Deploy',
+      phase: '2 · Core Position',
       title: mechTitle,
       action: mechAction,
       cost_usd: g2,
       active_mins: 25,
-      duration_label: `25m · ${holdDays}d lock`,
-      risk_check: `Cap single-protocol allocation <=10% of portfolio; verify ${p.slug} audit & timelock.`,
+      duration_label: `25m · ${holdDays}d epoch`,
+      risk_check: `Cap ${p.name} exposure <=10% of bankroll; verify ${p.slug} contract timelock (${slippageBps} bps est. entry impact).`,
       summary: '',
     },
     {
-      phase: '3 · Multiplier Hook',
+      phase: '3 · Composability Hook',
       title: compTitle,
-      action: compAction,
+      action: `${compAction} (${Math.round(activeFloatRatio * 100)}% est. active farmer float ${multiChainNote}).`,
       cost_usd: g3,
       active_mins: 30,
       duration_label: '30m setup',
-      risk_check: 'Size secondary loops conservatively so a 25% market wick never triggers liquidation.',
+      risk_check: `Keep collateral buffer >=35% so a volatility wick on ${chain} cannot force premature unwind.`,
       summary: '',
     },
     {
-      phase: '4 · Epoch Cadence',
-      title: 'Bi-Weekly On-Chain Retention',
-      action: cadenceAction,
+      phase: '4 · Snapshot Cadence',
+      title: `${txCadenceCount}-Checkpoint On-Chain Retention`,
+      action: `${cadenceAction} (${txCadenceCount} interactions over ${holdDays}d; ${ageDays !== null ? `${ageDays}d tracked in DefiLlama` : 'unlisted launch window'}).`,
       cost_usd: g4,
       active_mins: weeks * 12,
       duration_label: `12m/wk x ${weeks}wks`,
-      risk_check: 'Never transfer dust between farming wallets; keep funding graph sybil-clean.',
+      risk_check: `Zero cross-transfers between wallets on ${chain} to avoid sybil-cluster graph flagging.`,
       summary: '',
     },
     {
-      phase: '5 · Snapshot Hygiene',
-      title: 'Pre-TGE Balance Integrity',
-      action: `Keep >=85% of initial principal deployed on ${chain} through official TGE snapshot window (${ageDays !== null && ageDays >= 500 ? '500d+ tenure indicates mature snapshot readiness' : 'accumulate time-weighted epochs steadily'}).`,
+      phase: '5 · Drawdown Circuit',
+      title: 'TVL & Bear-Floor Stop-Loss',
+      action: `Hold >=85% principal on ${chain} through TGE snapshot while monitoring 7d TVL against ${p.name}'s $${(bearValueUsd / 1e6).toFixed(1)}M Bear-case valuation floor.`,
       cost_usd: g5,
       active_mins: 15,
-      duration_label: '15m check',
-      risk_check: 'Emergency-exit immediately if 7d TVL drops >30% alongside peg or oracle divergence.',
+      duration_label: '15m audit',
+      risk_check: `Hard exit if ${p.name} TVL drops 30% below $${(tvlStopUsd / 1e6).toFixed(1)}M or oracle/peg diverges >1.5%.`,
       summary: '',
     },
     {
-      phase: '6 · Claim & Unwind',
-      title: 'TGE Claim & Principal Exit',
-      action: `Verify official claim contract after snapshot confirmation, unwind secondary loops first, withdraw $${ticketUsd.toLocaleString('en-US')} principal, and reconcile net yield.`,
+      phase: '6 · TGE Break-Even Exit',
+      title: 'Claim, Unwind & Cost Reconciliation',
+      action: `Claim TGE allocation via official ${p.name} distributor, unwind Step 3 loop first, and return $${ticketUsd.toLocaleString('en-US')} principal to custody.`,
       cost_usd: g6,
       active_mins: 25,
       duration_label: '25m at TGE',
-      risk_check: 'Revoke spender approvals on auxiliary routers once principal returns to cold custody.',
+      risk_check: `Cost break-even requires only $${(breakevenFdvUsd / 1e6).toFixed(1)}M TGE FDV (${safetyMult}x safety margin under $${(impliedValueUsd / 1e6).toFixed(1)}M base).`,
       summary: '',
     },
   ];
@@ -818,8 +846,6 @@ export function buildFarmPlan(
 
   const activeMins = steps.reduce((acc, s) => acc + s.active_mins, 0);
   const activeHours = Math.max(0.5, Math.round((activeMins / 60) * 10) / 10);
-  // Opportunity cost: ~1.5% annualized net spread over native DeFi vault yield for locking $10k across holdDays.
-  const oppCostUsd = Math.round(10_000 * 0.015 * (holdDays / 365));
   const oddsWeightedEv10k = Math.round(grossEv10k * launchOdds);
   const netEv10k = oddsWeightedEv10k - friction10kUsd - oppCostUsd;
   const netPerHour = Math.round(netEv10k / activeHours);
@@ -832,8 +858,11 @@ export function buildFarmPlan(
     durationDays: holdDays,
     economics: {
       ticket_usd: ticketUsd,
+      active_float_ratio: activeFloatRatio,
       fixed_gas_usd: fixedGasUsd,
       slippage_bps: slippageBps,
+      breakeven_fdv_usd: breakevenFdvUsd,
+      tvl_stop_usd: tvlStopUsd,
       gross_ev_10k_usd: grossEv10k,
       odds_weighted_ev_10k_usd: oddsWeightedEv10k,
       gas_slippage_usd: friction10kUsd,
@@ -902,7 +931,15 @@ export function evaluateProtocol(
   const airdropPer10kUsd = Math.max(1, Math.round((impliedAirdropUsd * 10_000) / Math.max(1_000_000, p.tvl_usd)));
 
   const { chain: execChain } = chainExecutionProfile(p.chains);
-  const { steps, totalCostUsd, durationDays, economics } = buildFarmPlan(p, ageDays, impliedAirdropUsd, launchOdds);
+  const { steps, totalCostUsd, durationDays, economics } = buildFarmPlan(
+    p,
+    ageDays,
+    impliedValueUsd,
+    bearValueUsd,
+    impliedAirdropUsd,
+    launchOdds,
+    params.airdrop_pct,
+  );
 
   const tvlPts = clamp(Math.log10(Math.max(5_000_000, p.tvl_usd) / 5_000_000) * 16, 0, 30);
   const growthPts = p.change_7d === null ? 9 : clamp(11 + p.change_7d * 0.32, 2, 20);
@@ -1180,7 +1217,7 @@ export function validateGateBoard(rows: readonly ScoredRow[], snapshot: Snapshot
 export function serializeDataScript(dataset: RadarDataset): string {
   const compact = {
     ...dataset,
-    live_comps: dataset.live_comps.filter((c) => c.mcap_usd !== null).slice(0, 95),
+    live_comps: dataset.live_comps.filter((c) => c.mcap_usd !== null).slice(0, 128),
     excluded: dataset.excluded.slice(0, 80),
   };
   return `window.TOKEN_RADAR_DATA = ${JSON.stringify(compact)};\n`;
