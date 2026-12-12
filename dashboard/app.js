@@ -139,7 +139,7 @@ const rowsHtml = visible.slice(0, S.limit).map((r) => {
 const baseW = Math.round(sc(r.implied_value_usd) * 100), bearX = Math.round(sc(r.bear_value_usd) * 100), bullX = Math.round(sc(r.bull_value_usd) * 100);
 const chgCls = r.change_7d === null ? 'muted' : r.change_7d >= 0 ? 'pos' : 'neg';
 const chainsTxt = esc(r.chains.slice(0, 2).join(', ')) + (r.chains.length > 2 ? ` +${r.chains.length - 2}` : '');
-const cTag = r.cohort === 'watchlist' ? '<span class="pill-tag tag-wl">Watchlist</span>' : '<span class="pill-tag tag-early">Early &lt;$50M</span>';
+const cTag = r.cohort === 'watchlist' ? '<span class="c-dot c-wl">Watchlist</span>' : '<span class="c-dot">Early &lt;$50M</span>';
 const sTag = r.sibling_live_symbol ? `<span class="pill-tag tag-sib">Sibling $${esc(r.sibling_live_symbol)}</span>` : '';
 const ec = r.economics;
 const note = ec.verdict === 'WAIT'
@@ -178,24 +178,24 @@ const yOf = (v) => H - padB - clamp((Math.log10(Math.max(1e6, v)) - 6.0) / 4.5, 
 const peerSet = DATA.live_comps.filter((c) => c.category === row.category).concat(DATA.live_comps.filter((c) => c.category !== row.category).slice(0, 60));
 const peers = peerSet.map((c) => {
 const same = c.category === row.category;
-return `<circle cx="${xOf(c.tvl_usd).toFixed(1)}" cy="${yOf(c.mcap_usd).toFixed(1)}" r="${same ? 3.6 : 2.1}" fill="${same ? '#60a5fa' : '#475569'}" fill-opacity="${same ? '0.92' : '0.48'}"/>`;
+return `<circle cx="${xOf(c.tvl_usd).toFixed(1)}" cy="${yOf(c.mcap_usd).toFixed(1)}" r="${same ? 3.5 : 2.1}" fill="${same ? '#1d4ed8' : '#94a3b8'}" fill-opacity="${same ? '0.88' : '0.45'}"/>`;
 }).join('');
 const mult = (CALIBRATED.comps[row.category] && CALIBRATED.comps[row.category].shrunk_multiple) || DATA.global_comp_median;
 const curvePts = [5e6, 2e7, 8e7, 3e8, 1.2e9, 4e9].map((tvl) => `${xOf(tvl).toFixed(1)},${yOf(tvl * mult * clamp(Math.pow(tvl / DATA.floor_usd, -S.params.scale_elasticity), 0.56, 1.38)).toFixed(1)}`).join(' ');
 const rx = xOf(row.tvl_usd).toFixed(1), ry = yOf(row.implied_value_usd).toFixed(1);
 return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Peer size curve">
-<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#283548" stroke-width="1"/>
-<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#283548" stroke-width="1"/>
-<text x="${padL}" y="${H - 5}" font-size="9.5" fill="#9fb0c6">TVL $5M</text>
-<text x="${W - 55}" y="${H - 5}" font-size="9.5" fill="#9fb0c6">TVL $40B</text>
-<text x="4" y="${padT + 8}" font-size="9.5" fill="#9fb0c6">$30B</text>
-<text x="4" y="${H - padB - 2}" font-size="9.5" fill="#9fb0c6">$1M</text>
+<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#cbd5e1" stroke-width="1"/>
+<text x="${padL}" y="${H - 5}" font-size="9.5" fill="#5e7167">TVL $5M</text>
+<text x="${W - 55}" y="${H - 5}" font-size="9.5" fill="#5e7167">TVL $40B</text>
+<text x="4" y="${padT + 8}" font-size="9.5" fill="#5e7167">$30B</text>
+<text x="4" y="${H - padB - 2}" font-size="9.5" fill="#5e7167">$1M</text>
 ${peers}
-<polyline fill="none" stroke="#34d399" stroke-width="1.8" stroke-dasharray="4 3" points="${curvePts}"/>
-<line x1="${rx}" y1="${yOf(row.bull_value_usd).toFixed(1)}" x2="${rx}" y2="${yOf(row.bear_value_usd).toFixed(1)}" stroke="#34d399" stroke-width="2.2"/>
-<circle cx="${rx}" cy="${yOf(row.expected_value_usd).toFixed(1)}" r="3.8" fill="#121923" stroke="#fbbf24" stroke-width="2"/>
-<circle cx="${rx}" cy="${ry}" r="5" fill="#34d399" stroke="#0c1118" stroke-width="1.5"/>
-<text x="${Math.min(W - 142, parseFloat(rx) + 8)}" y="${Math.max(18, parseFloat(ry) - 5)}" font-size="10.5" font-weight="700" fill="#ffffff">${esc(row.name.slice(0, 15))} (${fmtUsd(row.implied_value_usd)})</text></svg>`;
+<polyline fill="none" stroke="#0b6e4f" stroke-width="1.8" stroke-dasharray="4 3" points="${curvePts}"/>
+<line x1="${rx}" y1="${yOf(row.bull_value_usd).toFixed(1)}" x2="${rx}" y2="${yOf(row.bear_value_usd).toFixed(1)}" stroke="#0b6e4f" stroke-width="2.2"/>
+<circle cx="${rx}" cy="${yOf(row.expected_value_usd).toFixed(1)}" r="3.8" fill="#ffffff" stroke="#d97706" stroke-width="2"/>
+<circle cx="${rx}" cy="${ry}" r="5" fill="#0b6e4f" stroke="#ffffff" stroke-width="1.6"/>
+<text x="${Math.min(W - 142, parseFloat(rx) + 8)}" y="${Math.max(18, parseFloat(ry) - 5)}" font-size="10.5" font-weight="700" fill="#121e19">${esc(row.name.slice(0, 15))} (${fmtUsd(row.implied_value_usd)})</text></svg>`;
 }
 function renderDetailDrawer() {
 const drawer = $('detail-drawer'), ws = $('main-workspace');
@@ -222,7 +222,7 @@ ${row.cohort === 'watchlist' ? '<span class="pill-tag tag-wl">Watchlist 40/40 (&
 <div class="s-box"><div class="s-lbl">Odds-Stepped Value</div><div class="s-val" style="color:var(--sky)">${fmtUsd(row.expected_value_usd)}</div><div class="s-sub">${Math.round(row.launch_odds * 100)}% peer P(token)</div></div>
 <div class="s-box"><div class="s-lbl">Protocol TVL &amp; 7d</div><div class="s-val">${fmtUsd(row.tvl_usd)}</div><div class="s-sub">${f.effective_multiple.toFixed(2)}x eff. &middot; ${fmtPct(row.change_7d)} 7d</div></div>
 <div class="s-box"><div class="s-lbl">Net Receipt (${tktLbl})</div><div class="s-val ${ec.net_ev_10k_usd >= 0 ? 'pos' : 'neg'}">${fmtSignedUsd(ec.net_ev_10k_usd)} (${fmtUsd(ec.net_usd_per_hour)}/hr)</div><div class="s-sub">Break-even FDV ${fmtUsd(ec.breakeven_fdv_usd)}</div></div></div>
-<div class="sec-title"><span>Fitted Size Curve vs Held-Out Peers (Sky = ${esc(row.category)}, Mint = FDV, Gold = Stepped EV)</span></div>
+<div class="sec-title"><span>Fitted Size Curve vs Held-Out Peers (Blue = ${esc(row.category)}, Emerald = FDV, Amber = EV)</span></div>
 <div class="card-inset">${renderSizeCurveSvg(row)}<div class="muted" style="font-size:11px;margin-top:3px">Peers: ${peerTxt}</div></div>
 <div class="sec-title"><span>Dollar-Reconciled Valuation &amp; ${tktLbl} Farm Waterfall</span><span class="mono">${f.effective_multiple.toFixed(3)}x TVL</span></div>
 <div class="card-inset mono">
