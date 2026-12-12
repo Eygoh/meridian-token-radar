@@ -1,5 +1,4 @@
-// Meridian Valuation, Dual Held-Out OOS, FNV-1a Placebo & 8-Step Farm Receipt Engine (offline client runtime).
-// Exports calibrateSectorCompsClient, auditHeldOutOos, verifyBoardParity, bootstrapRankIntervalsClient, evaluateProtocolClient, synthesizeFarmStepsClient.
+// Meridian Valuation, Dual Held-Out OOS, Placebo & 8-Step Farm Receipt Engine (offline client runtime).
 (function (global) {
 'use strict';
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -17,7 +16,6 @@ if (!listedAt) return null;
 const t0 = Date.parse(`${listedAt}T00:00:00Z`), t1 = Date.parse(`${asOf}T00:00:00Z`);
 return Number.isFinite(t0) && Number.isFinite(t1) ? Math.max(0, Math.floor((t1 - t0) / 86400000)) : null;
 }
-// Deterministic FNV-1a slug hash noise control in [-1, 1]: genuine OOS test must reject pure noise.
 function slugNoisePlacebo(slug) {
 let h = 2166136261 >>> 0;
 for (let i = 0; i < slug.length; i++) h = Math.imul(h ^ slug.charCodeAt(i), 16777619) >>> 0;
@@ -192,9 +190,16 @@ factors: { sector_multiple: round4(bm), scale_factor: round4(sf), growth_factor:
 };
 }
 function verifyBoardParity(data, calibrated) {
-let matched = 0;
-for (const r of data.rows) if (evaluateProtocolClient(r, data, data.params, 10000, calibrated).implied_value_usd === r.implied_value_usd) matched++;
-return { matched, total: data.rows.length, ok: matched === data.rows.length };
+let matched = 0, leaks = 0;
+const slugSet = new Set();
+for (const r of data.rows) {
+slugSet.add(r.slug);
+if (r.symbol !== null || r.mcap_usd !== null) leaks++;
+if (evaluateProtocolClient(r, data, data.params, 10000, calibrated).implied_value_usd === r.implied_value_usd) matched++;
+}
+const wl = data.watchlist || [];
+const wlMatched = wl.filter((s) => slugSet.has(s)).length;
+return { matched, total: data.rows.length, wlMatched, wlTotal: wl.length, leaks, ok: matched === data.rows.length && wlMatched === wl.length && leaks === 0 };
 }
 function synthesizeFarmStepsClient(row, ticketUsd) {
 const tkt = ticketUsd || 10000, ec = row.economics;

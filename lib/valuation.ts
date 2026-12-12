@@ -195,6 +195,7 @@ export interface RadarDataset {
   as_of: string;
   source: string;
   floor_usd: number;
+  watchlist: string[];
   params: ModelParams;
   global_comp_median: number;
   comp_sample_size: number;
@@ -856,7 +857,7 @@ export function buildFarmPlan(
     {
       phase: '3 · Composability Hook',
       title: compTitle,
-      action: `${compAction} (${Math.round(activeFloatRatio * 100)}% est. active farmer float ${multiChainNote}).`,
+      action: `${compAction} (${Math.round(activeFloatRatio * 100)}% est. active float across ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}).`,
       cost_usd: g3,
       active_mins: 25,
       duration_label: '25m loop',
@@ -866,7 +867,7 @@ export function buildFarmPlan(
     {
       phase: '4 · Snapshot Cadence',
       title: `${txCadenceCount}-Checkpoint On-Chain Retention`,
-      action: `${cadenceAction} (${txCadenceCount} interactions over ${holdDays}d; ${ageDays !== null ? `${ageDays}d tracked in DefiLlama` : 'unlisted launch window'}).`,
+      action: `${cadenceAction} (${txCadenceCount} interactions across ${holdDays}d${ageDays !== null ? `, ${ageDays}d tracked` : ''}).`,
       cost_usd: g4,
       active_mins: weeks * 10,
       duration_label: `10m/wk x ${weeks}wks`,
@@ -1227,6 +1228,7 @@ export function buildRadarDataset(snapshot: Snapshot, params: ModelParams = DEFA
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
+    watchlist: [...snapshot.watchlist],
     params,
     global_comp_median: globalMedian,
     comp_sample_size: sampleSize,
