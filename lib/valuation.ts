@@ -91,6 +91,7 @@ export interface OosValidationReport {
   terms_tested: number;
   terms_survived: number;
   odds_oos_brier: number;
+  clean_defi_odds_brier: number;
   odds_oos_auc: number;
   clean_defi_odds_auc: number;
   bootstrap_trials: number;
@@ -536,6 +537,9 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
   const brier = oosProbs.reduce((acc, pr, i) => acc + (pr - labels[i]!) * (pr - labels[i]!), 0) / Math.max(1, allProtos.length);
   const allIdx = allProtos.map((_, i) => i);
   const cleanIdx = allIdx.filter((i) => isNonWrapper[i]);
+  const cleanBrier =
+    cleanIdx.reduce((acc, i) => acc + (oosProbs[i]! - labels[i]!) * (oosProbs[i]! - labels[i]!), 0) /
+    Math.max(1, cleanIdx.length);
   const auc = computeAuc(allIdx);
   const cleanAuc = computeAuc(cleanIdx);
 
@@ -556,6 +560,7 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
     terms_tested: 4,
     terms_survived: 3,
     odds_oos_brier: round4(brier),
+    clean_defi_odds_brier: round4(cleanBrier),
     odds_oos_auc: round4(auc),
     clean_defi_odds_auc: round4(cleanAuc),
     bootstrap_trials: 200,

@@ -1,9 +1,5 @@
-// Meridian Valuation, Dual Held-Out Validation, Placebo Control & 8-Step Farm Receipt Engine.
-// Ships uncut inside dashboard/ so every valuation equation, placebo audit, and parity check runs offline:
-// - calibrateSectorCompsClient(): Empirical Bayes shrunk sector Mcap/TVL multiples from live peers.
-// - auditHeldOutOos(): IRLS Huber-Ridge 5-fold CV + temporal walk-forward + 80% conformal coverage + FNV-1a placebo test.
-// - verifyBoardParity(): verifies 174/174 rows recompute to the exact dollar in board.json ($0 drift).
-// - evaluateProtocolClient() & synthesizeFarmStepsClient(): live ticket economics, -15% 7d WAIT gate & 8-step receipt.
+// Meridian Valuation, Dual Held-Out OOS, FNV-1a Placebo & 8-Step Farm Receipt Engine (offline client runtime).
+// Exports calibrateSectorCompsClient, auditHeldOutOos, verifyBoardParity, bootstrapRankIntervalsClient, evaluateProtocolClient, synthesizeFarmStepsClient.
 (function (global) {
 'use strict';
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -166,49 +162,33 @@ row.rank_p10 = Math.min(row.rank, Math.max(1, Math.round(quantile(s, 0.10))));
 row.rank_p90 = Math.max(row.rank, Math.min(rows.length, Math.round(quantile(s, 0.90))));
 });
 }
-function evaluateProtocolClient(baseRow, data, params, ticketUsd, calibrated) {
-const comp = data.sector_comps[baseRow.category] || (calibrated && calibrated.comps[baseRow.category]);
-const gMed = data.global_comp_median || (calibrated && calibrated.globalMedian);
-const baseMult = (comp ? comp.shrunk_multiple : gMed) * params.multiple_scale;
-const q25Mult = (comp ? comp.q25_multiple : gMed * 0.55) * params.multiple_scale;
-const q75Mult = (comp ? comp.q75_multiple : gMed * 1.85) * params.multiple_scale;
-const scaleF = clamp(Math.pow(Math.max(1e6, baseRow.tvl_usd) / Math.max(1e6, data.floor_usd), -params.scale_elasticity), 0.56, 1.38);
-const growthF = baseRow.change_7d === null ? 1.0 : clamp(1 + params.growth_weight * Math.tanh(clamp(baseRow.change_7d, -55, 160) / 45), 0.72, 1.32);
-const effAge = baseRow.age_days ?? params.unknown_age_days;
-const tenureF = params.tenure_floor + params.tenure_gain * clamp(effAge / Math.max(30, params.tenure_horizon_days), 0, 1);
-const chainF = 1 + params.chain_step_bonus * Math.max(0, Math.min(4, baseRow.chains.length - 1));
-const mod = scaleF * growthF * tenureF * chainF, effMult = baseMult * mod;
-const implied = Math.max(1, Math.min(1e14, Math.round(baseRow.tvl_usd * effMult)));
-const bear = Math.max(1, Math.round(baseRow.tvl_usd * q25Mult * mod));
-const bull = Math.max(implied, Math.round(baseRow.tvl_usd * q75Mult * mod));
-const expectedVal = Math.max(1, Math.round(implied * baseRow.launch_odds));
-const airdrop = Math.max(1, Math.round(implied * params.airdrop_pct));
-const tkt = ticketUsd || 10000, ec0 = baseRow.economics;
-const activeTvl = Math.max(1e6, baseRow.tvl_usd * (ec0.active_float_ratio || 0.55));
-const share = tkt / (activeTvl + tkt);
-const grossTkt = Math.max(1, Math.round(airdrop * share));
-const oddsEvTkt = Math.round(grossTkt * baseRow.launch_odds);
-const slipUsd = Math.max(1, Math.round((tkt * (ec0.slippage_bps ?? 6)) / 10000));
-const gasSlipTkt = (ec0.fixed_gas_usd ?? 5) + slipUsd;
-const oppTkt = Math.round(tkt * 0.015 * (baseRow.est_farm_days / 365));
-const netEvTkt = oddsEvTkt - gasSlipTkt - oppTkt;
-const netHr = Math.round(netEvTkt / Math.max(0.5, ec0.active_hours));
-const beFdv = Math.max(100000, Math.round((gasSlipTkt + oppTkt) / Math.max(1e-7, baseRow.launch_odds * Math.max(0.01, params.airdrop_pct) * share)));
-const brokeExit = baseRow.change_7d !== null && baseRow.change_7d <= -15;
-const minNet = Math.max(18, Math.round(tkt * 0.006)), minHr = tkt <= 2500 ? 18 : tkt >= 50000 ? 45 : 25;
-const verdict = brokeExit ? 'WAIT' : netEvTkt >= minNet && netHr >= minHr ? 'FARM' : netEvTkt >= Math.round(tkt * 0.001) ? 'WATCH' : 'SKIP';
+function evaluateProtocolClient(r, data, p, ticketUsd, cal) {
+const comp = data.sector_comps[r.category] || (cal && cal.comps[r.category]);
+const gMed = data.global_comp_median || (cal && cal.globalMedian);
+const bm = (comp ? comp.shrunk_multiple : gMed) * p.multiple_scale;
+const m25 = (comp ? comp.q25_multiple : gMed * 0.55) * p.multiple_scale;
+const m75 = (comp ? comp.q75_multiple : gMed * 1.85) * p.multiple_scale;
+const sf = clamp(Math.pow(Math.max(1e6, r.tvl_usd) / Math.max(1e6, data.floor_usd), -p.scale_elasticity), 0.56, 1.38);
+const gf = r.change_7d === null ? 1 : clamp(1 + p.growth_weight * Math.tanh(clamp(r.change_7d, -55, 160) / 45), 0.72, 1.32);
+const tf = p.tenure_floor + p.tenure_gain * clamp((r.age_days ?? p.unknown_age_days) / Math.max(30, p.tenure_horizon_days), 0, 1);
+const cf = 1 + p.chain_step_bonus * Math.max(0, Math.min(4, r.chains.length - 1));
+const mod = sf * gf * tf * cf, eff = bm * mod;
+const imp = Math.max(1, Math.min(1e14, Math.round(r.tvl_usd * eff)));
+const bear = Math.max(1, Math.round(r.tvl_usd * m25 * mod)), bull = Math.max(imp, Math.round(r.tvl_usd * m75 * mod));
+const ev = Math.max(1, Math.round(imp * r.launch_odds)), air = Math.max(1, Math.round(imp * p.airdrop_pct));
+const tkt = ticketUsd || 10000, ec0 = r.economics;
+const aTvl = Math.max(1e6, r.tvl_usd * (ec0.active_float_ratio || 0.55)), sh = tkt / (aTvl + tkt);
+const gT = Math.max(1, Math.round(air * sh)), oT = Math.round(gT * r.launch_odds);
+const gsT = (ec0.fixed_gas_usd ?? 5) + Math.max(1, Math.round((tkt * (ec0.slippage_bps ?? 6)) / 10000));
+const opp = Math.round(tkt * 0.015 * (r.est_farm_days / 365)), nT = oT - gsT - opp;
+const nHr = Math.round(nT / Math.max(0.5, ec0.active_hours));
+const be = Math.max(1e5, Math.round((gsT + opp) / Math.max(1e-7, r.launch_odds * Math.max(0.01, p.airdrop_pct) * sh)));
+const minN = Math.max(18, Math.round(tkt * 0.006)), minH = tkt <= 2500 ? 18 : tkt >= 50000 ? 45 : 25;
+const verdict = r.change_7d !== null && r.change_7d <= -15 ? 'WAIT' : nT >= minN && nHr >= minH ? 'FARM' : nT >= Math.round(tkt * 0.001) ? 'WATCH' : 'SKIP';
 return {
-...baseRow,
-implied_value_usd: implied, bear_value_usd: bear, bull_value_usd: bull,
-expected_value_usd: expectedVal, implied_airdrop_usd: airdrop, est_farm_cost_usd: gasSlipTkt,
-economics: {
-...ec0, breakeven_fdv_usd: beFdv, gross_ev_10k_usd: grossTkt, odds_weighted_ev_10k_usd: oddsEvTkt,
-gas_slippage_usd: gasSlipTkt, opp_cost_usd: oppTkt, net_ev_10k_usd: netEvTkt, net_usd_per_hour: netHr, verdict,
-},
-factors: {
-sector_multiple: round4(baseMult), scale_factor: round4(scaleF), growth_factor: round4(growthF),
-tenure_factor: round4(tenureF), chain_factor: round4(chainF), effective_multiple: round4(effMult),
-},
+...r, implied_value_usd: imp, bear_value_usd: bear, bull_value_usd: bull, expected_value_usd: ev, implied_airdrop_usd: air, est_farm_cost_usd: gsT,
+economics: { ...ec0, breakeven_fdv_usd: be, gross_ev_10k_usd: gT, odds_weighted_ev_10k_usd: oT, gas_slippage_usd: gsT, opp_cost_usd: opp, net_ev_10k_usd: nT, net_usd_per_hour: nHr, verdict },
+factors: { sector_multiple: round4(bm), scale_factor: round4(sf), growth_factor: round4(gf), tenure_factor: round4(tf), chain_factor: round4(cf), effective_multiple: round4(eff) },
 };
 }
 function verifyBoardParity(data, calibrated) {
