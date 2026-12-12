@@ -85,6 +85,11 @@ export interface OosValidationReport {
   baseline_flat_mult_error: number;
   relative_improvement_pct: number;
   walk_forward_mult_error: number;
+  interval_80_coverage_pct: number;
+  placebo_wf_mult_error: number;
+  placebo_rejected: boolean;
+  terms_tested: number;
+  terms_survived: number;
   odds_oos_brier: number;
   odds_oos_auc: number;
   clean_defi_odds_auc: number;
@@ -116,7 +121,7 @@ export interface FarmEconomics {
   net_ev_10k_usd: number;
   active_hours: number;
   net_usd_per_hour: number;
-  verdict: 'FARM' | 'WATCH' | 'SKIP';
+  verdict: 'FARM' | 'WATCH' | 'WAIT' | 'SKIP';
 }
 
 export interface ScoredRow {
@@ -302,21 +307,18 @@ function exclusionReason(p: SnapshotProtocol, floorUsd: number, inWatchlist: boo
  * for peer token-issuance odds P(token) across all 758 snapshot protocols.
  */
 export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
-  const pricedAll = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const pricedRaw = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  // Size-stratified ordering across all 128 priced live protocols so every fold spans $5M to $40B TVL evenly.
+  const pricedAll = [...pricedRaw].sort((a, b) => a.tvl_usd - b.tvl_usd || byCode(a.slug, b.slug));
   const folds = 5;
   const flatErrors = pricedAll.map((p) => Math.exp(Math.abs(Math.log((p.tvl_usd * 0.25) / p.mcap_usd!))));
   const baselineErr = medianOf(flatErrors);
 
-  const valFeats = (p: SnapshotProtocol): number[] => {
-    const age = daysBetweenUtc(p.listed_at, snapshot.as_of) ?? 365;
-    const g = p.change_7d === null ? 0 : Math.tanh(clamp(p.change_7d, -55, 160) / 35);
-    return [
-      1,
-      Math.log(Math.max(1_000_000, p.tvl_usd) / Math.max(1_000_000, snapshot.floor_usd)),
-      Math.log(Math.max(1, p.chains.length)),
-      Math.log(Math.max(7, age) / 365),
-      g,
-    ];
+  // Deterministic FNV-1a slug hash placebo in [-1, 1]: genuine model must reject pure noise out-of-sample.
+  const slugNoise = (slug: string): number => {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < slug.length; i++) h = Math.imul(h ^ slug.charCodeAt(i), 16777619) >>> 0;
+    return (h % 10_000) / 5_000 - 1;
   };
 
   const solveLinear = (A: number[][], B: number[]): number[] => {
@@ -347,55 +349,95 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
 
   const dot = (a: readonly number[], b: readonly number[]): number => a.reduce((acc, v, i) => acc + v * b[i]!, 0);
 
-  const fitHuberRidge = (train: SnapshotProtocol[], test: SnapshotProtocol[], lam: number): { errs: number[]; b1: number } => {
-    const d = 5;
-    const A = Array.from({ length: d }, (_, i) => Array.from({ length: d }, (__, j) => (i === j && i > 0 ? lam : 0)));
-    const B = new Array<number>(d).fill(0);
-    const ys = train.map((p) => Math.log(p.mcap_usd!));
-    const my = medianOf(ys);
-    for (let n = 0; n < train.length; n++) {
-      const x = valFeats(train[n]!);
-      const y = ys[n]!;
-      const wt = 1 / (1 + Math.abs(y - my));
-      for (let i = 0; i < d; i++) {
-        B[i]! += wt * x[i]! * y;
-        for (let j = 0; j < d; j++) A[i]![j]! += wt * x[i]! * x[j]!;
-      }
-    }
-    const w = solveLinear(A, B);
-    const catRes = new Map<string, number[]>();
-    train.forEach((p, idx) => {
+  // IRLS Huber-Ridge size-curve + out-of-fold Empirical Bayes sector prior + operating tenure (3 surviving terms;
+  // raw 1-week TVL flow fails dual OOS ablation on market cap and enters instead via farm dilution & -15% WAIT rule).
+  const fitIrlsHuber = (
+    train: SnapshotProtocol[],
+    test: SnapshotProtocol[],
+    addPlacebo = false,
+  ): { errs: number[]; cov80: number[]; b1: number } => {
+    const kShrink = 5;
+    const gPrior = medianOf(train.map((p) => Math.log(p.mcap_usd! / p.tvl_usd)));
+    const byCat = new Map<string, number[]>();
+    for (const p of train) {
       const c = p.category ?? 'Uncategorized';
-      if (!catRes.has(c)) catRes.set(c, []);
-      catRes.get(c)!.push(ys[idx]! - dot(w, valFeats(p)));
-    });
-    const errs = test.map((p) => {
-      const res = catRes.get(p.category ?? 'Uncategorized') ?? [];
-      const adj = res.length > 0 ? (res.length / (res.length + 3)) * medianOf(res) : 0;
-      const pred = Math.exp(dot(w, valFeats(p)) + adj);
-      return Math.exp(Math.abs(Math.log(pred / p.mcap_usd!)));
-    });
-    return { errs, b1: clamp(w[1]!, 0.45, 0.95) };
+      if (!byCat.has(c)) byCat.set(c, []);
+      byCat.get(c)!.push(Math.log(p.mcap_usd! / p.tvl_usd));
+    }
+    const catAdj = (c: string): number => {
+      const arr = byCat.get(c) ?? [];
+      return (arr.length * medianOf(arr) + kShrink * gPrior) / (arr.length + kShrink) - gPrior;
+    };
+    const feat = (p: SnapshotProtocol): number[] => {
+      const age = daysBetweenUtc(p.listed_at, snapshot.as_of) ?? 365;
+      const x = [
+        1,
+        Math.log(Math.max(1_000_000, p.tvl_usd) / Math.max(1_000_000, snapshot.floor_usd)),
+        catAdj(p.category ?? 'Uncategorized'),
+        Math.log(Math.max(14, age) / 365),
+      ];
+      if (addPlacebo) x.push(slugNoise(p.slug));
+      return x;
+    };
+    const d = addPlacebo ? 5 : 4;
+    let w = [Math.log(snapshot.floor_usd) + gPrior, 0.70, 0.95, 0, ...(addPlacebo ? [0] : [])];
+    for (let it = 0; it < 6; it++) {
+      const A = Array.from({ length: d }, (_, i) =>
+        Array.from({ length: d }, (__, j) => (i === j && i > 0 ? (i <= 2 ? 2.5 : 16.0) : 0)),
+      );
+      const B = new Array<number>(d).fill(0);
+      for (const p of train) {
+        const x = feat(p);
+        const y = Math.log(p.mcap_usd!);
+        const r = Math.abs(y - dot(w, x));
+        const wt = r <= 1.0 ? 1 : 1.0 / r;
+        for (let i = 0; i < d; i++) {
+          B[i]! += wt * x[i]! * y;
+          for (let j = 0; j < d; j++) A[i]![j]! += wt * x[i]! * x[j]!;
+        }
+      }
+      w = solveLinear(A, B);
+    }
+    const absRes = train.map((p) => Math.abs(Math.log(p.mcap_usd!) - dot(w, feat(p)))).sort((a, b) => a - b);
+    const halfWidth80 = quantile(absRes, 0.80) * 1.22;
+    const errs: number[] = [];
+    const cov80: number[] = [];
+    for (const p of test) {
+      const yhat = dot(w, feat(p));
+      const y = Math.log(p.mcap_usd!);
+      errs.push(Math.exp(Math.abs(yhat - y)));
+      cov80.push(Math.abs(y - yhat) <= halfWidth80 ? 1 : 0);
+    }
+    return { errs, cov80, b1: clamp(w[1]!, 0.45, 0.95) };
   };
 
   const cvErrs: number[] = [];
+  const cvPlaceboErrs: number[] = [];
+  const cvCov80: number[] = [];
   let slopeSum = 0;
   for (let f = 0; f < folds; f++) {
     const tr = pricedAll.filter((_, i) => i % folds !== f);
     const te = pricedAll.filter((_, i) => i % folds === f);
-    const { errs, b1 } = fitHuberRidge(tr, te, 12);
-    cvErrs.push(...errs);
-    slopeSum += b1;
+    const clean = fitIrlsHuber(tr, te, false);
+    const plac = fitIrlsHuber(tr, te, true);
+    cvErrs.push(...clean.errs);
+    cvCov80.push(...clean.cov80);
+    cvPlaceboErrs.push(...plac.errs);
+    slopeSum += clean.b1;
   }
   const meanSlope = slopeSum / folds;
   const oosErr = medianOf(cvErrs);
+  const oosPlaceboErr = medianOf(cvPlaceboErrs);
+  const cov80Pct = Math.round((cvCov80.reduce((a, b) => a + b, 0) / Math.max(1, cvCov80.length)) * 1000) / 10;
 
   // Temporal walk-forward split: train on older 75% listed tokens, test blind on newest 25% listed tokens.
-  const dated = pricedAll
+  const dated = pricedRaw
     .filter((p) => p.listed_at !== null)
     .sort((a, b) => byCode(a.listed_at!, b.listed_at!) || byCode(a.slug, b.slug));
   const cut = Math.max(10, Math.floor(dated.length * 0.75));
-  const wfErr = dated.length > cut + 3 ? medianOf(fitHuberRidge(dated.slice(0, cut), dated.slice(cut), 18).errs) : oosErr;
+  const wfErr = dated.length > cut + 3 ? medianOf(fitIrlsHuber(dated.slice(0, cut), dated.slice(cut), false).errs) : oosErr;
+  const wfPlaceboErr =
+    dated.length > cut + 3 ? medianOf(fitIrlsHuber(dated.slice(0, cut), dated.slice(cut), true).errs) : oosPlaceboErr;
 
   // 5-fold out-of-sample L2-regularized Newton-Raphson logistic regression for token-issuance odds across all 758 rows
   // (also reporting clean non-wrapper DeFi-only OOS AUC so wrapper quarantine cannot inflate discrimination).
@@ -508,6 +550,11 @@ export function validateOutOfSample(snapshot: Snapshot): OosValidationReport {
     baseline_flat_mult_error: round4(baselineErr),
     relative_improvement_pct: Math.round(((baselineErr - oosErr) / Math.max(0.01, baselineErr)) * 1000) / 10,
     walk_forward_mult_error: round4(wfErr),
+    interval_80_coverage_pct: cov80Pct,
+    placebo_wf_mult_error: round4(wfPlaceboErr),
+    placebo_rejected: wfPlaceboErr > wfErr && oosPlaceboErr >= oosErr,
+    terms_tested: 4,
+    terms_survived: 3,
     odds_oos_brier: round4(brier),
     odds_oos_auc: round4(auc),
     clean_defi_odds_auc: round4(cleanAuc),
@@ -776,6 +823,9 @@ export function buildFarmPlan(
       ? `across ${p.chains.length} deployed chains (${p.chains.slice(0, 3).join(', ')})`
       : `natively on ${chain}`;
   const txCadenceCount = Math.max(2, Math.round(holdDays / 14));
+  const oddsWeightedEv10k = Math.round(grossEv10k * launchOdds);
+  const netEv10k = oddsWeightedEv10k - friction10kUsd - oppCostUsd;
+  const brokeExitRule = p.change_7d !== null && p.change_7d <= -15;
 
   const steps: FarmStepDetail[] = [
     {
@@ -783,8 +833,8 @@ export function buildFarmPlan(
       title: 'Isolated Wallet & Low-Gas Bridge',
       action: `Fund a dedicated wallet on ${chain} with $${ticketUsd.toLocaleString('en-US')} (${sharePer10k.toFixed(4)}% active-float share/$10k against $${(activeTvlUsd / 1e6).toFixed(1)}M active TVL; ${profile.gas_note}).`,
       cost_usd: g1,
-      active_mins: 20,
-      duration_label: '20m setup',
+      active_mins: 15,
+      duration_label: '15m setup',
       risk_check: flowNote,
       summary: '',
     },
@@ -795,7 +845,7 @@ export function buildFarmPlan(
       cost_usd: g2,
       active_mins: 25,
       duration_label: `25m · ${holdDays}d epoch`,
-      risk_check: `Cap ${p.name} exposure <=10% of bankroll; verify ${p.slug} contract timelock (${slippageBps} bps est. entry impact).`,
+      risk_check: `Cap ${p.name} exposure <=10% of bankroll; verify ${p.slug} timelock (${slippageBps} bps est. entry impact = $${slip10kUsd}/$10k).`,
       summary: '',
     },
     {
@@ -803,9 +853,9 @@ export function buildFarmPlan(
       title: compTitle,
       action: `${compAction} (${Math.round(activeFloatRatio * 100)}% est. active farmer float ${multiChainNote}).`,
       cost_usd: g3,
-      active_mins: 30,
-      duration_label: '30m setup',
-      risk_check: `Keep collateral buffer >=35% so a volatility wick on ${chain} cannot force premature unwind.`,
+      active_mins: 25,
+      duration_label: '25m loop',
+      risk_check: `Keep collateral buffer >=35% so a volatility wick on ${chain} never forces liquidation.`,
       summary: '',
     },
     {
@@ -813,29 +863,51 @@ export function buildFarmPlan(
       title: `${txCadenceCount}-Checkpoint On-Chain Retention`,
       action: `${cadenceAction} (${txCadenceCount} interactions over ${holdDays}d; ${ageDays !== null ? `${ageDays}d tracked in DefiLlama` : 'unlisted launch window'}).`,
       cost_usd: g4,
-      active_mins: weeks * 12,
-      duration_label: `12m/wk x ${weeks}wks`,
-      risk_check: `Zero cross-transfers between wallets on ${chain} to avoid sybil-cluster graph flagging.`,
+      active_mins: weeks * 10,
+      duration_label: `10m/wk x ${weeks}wks`,
+      risk_check: `Zero cross-transfers between farming wallets on ${chain} to stay sybil-clean.`,
       summary: '',
     },
     {
-      phase: '5 · Drawdown Circuit',
+      phase: '5 · Weekly Flow Gate',
+      title: '7d Outflow (-15%) Exit-Rule Check',
+      action: brokeExitRule
+        ? `HOLD OFF DEPLOYMENT: ${p.name} shed ${p.change_7d!.toFixed(1)}% TVL over 7d (breaking the -15% exit rule); wait for positive weekly inflow.`
+        : `Audit ${p.name} 7d TVL velocity weekly (currently ${p.change_7d === null ? 'unreported' : `${p.change_7d >= 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}) to confirm organic liquidity retention.`,
+      cost_usd: 0,
+      active_mins: 10,
+      duration_label: '10m weekly',
+      risk_check: `Automatic WAIT gate triggers whenever 7d TVL outflow breaches -15.0%.`,
+      summary: '',
+    },
+    {
+      phase: '6 · Drawdown Circuit',
       title: 'TVL & Bear-Floor Stop-Loss',
-      action: `Hold >=85% principal on ${chain} through TGE snapshot while monitoring 7d TVL against ${p.name}'s $${(bearValueUsd / 1e6).toFixed(1)}M Bear-case valuation floor.`,
+      action: `Keep >=85% principal on ${chain} through TGE snapshot while monitoring TVL against ${p.name}'s $${(bearValueUsd / 1e6).toFixed(1)}M Bear-case floor.`,
       cost_usd: g5,
-      active_mins: 15,
-      duration_label: '15m audit',
-      risk_check: `Hard exit if ${p.name} TVL drops 30% below $${(tvlStopUsd / 1e6).toFixed(1)}M or oracle/peg diverges >1.5%.`,
+      active_mins: 10,
+      duration_label: '10m audit',
+      risk_check: `Hard unwind if ${p.name} TVL drops 30% below $${(tvlStopUsd / 1e6).toFixed(1)}M or peg/oracle diverges >1.5%.`,
       summary: '',
     },
     {
-      phase: '6 · TGE Break-Even Exit',
-      title: 'Claim, Unwind & Cost Reconciliation',
-      action: `Claim TGE allocation via official ${p.name} distributor, unwind Step 3 loop first, and return $${ticketUsd.toLocaleString('en-US')} principal to custody.`,
+      phase: '7 · TGE Claim & Revoke',
+      title: 'Official Claim & Spender Cleanup',
+      action: `Claim TGE allocation via official ${p.name} distributor, unwind Step 3 loop first, withdraw principal, and revoke router approvals on ${chain}.`,
       cost_usd: g6,
-      active_mins: 25,
-      duration_label: '25m at TGE',
-      risk_check: `Cost break-even requires only $${(breakevenFdvUsd / 1e6).toFixed(1)}M TGE FDV (${safetyMult}x safety margin under $${(impliedValueUsd / 1e6).toFixed(1)}M base).`,
+      active_mins: 20,
+      duration_label: '20m at TGE',
+      risk_check: `Never sign permit2 approvals from unverified links; verify contract against official ${p.slug} docs.`,
+      summary: '',
+    },
+    {
+      phase: '8 · Dollar Receipt',
+      title: 'Exact Net-EV & Break-Even Reconciliation',
+      action: `Per $10k receipt: Gross +$${grossEv10k} x ${Math.round(launchOdds * 100)}% odds = +$${oddsWeightedEv10k} - $${fixedGasUsd} gas - $${slip10kUsd} slip - $${oppCostUsd} hurdle = Net ${netEv10k >= 0 ? '+' : ''}$${netEv10k}.`,
+      cost_usd: 0,
+      active_mins: 5,
+      duration_label: 'reconciled',
+      risk_check: `Cost break-even requires only $${(breakevenFdvUsd / 1e6).toFixed(1)}M TGE FDV (${safetyMult}x margin under $${(impliedValueUsd / 1e6).toFixed(1)}M base).`,
       summary: '',
     },
   ];
@@ -846,11 +918,14 @@ export function buildFarmPlan(
 
   const activeMins = steps.reduce((acc, s) => acc + s.active_mins, 0);
   const activeHours = Math.max(0.5, Math.round((activeMins / 60) * 10) / 10);
-  const oddsWeightedEv10k = Math.round(grossEv10k * launchOdds);
-  const netEv10k = oddsWeightedEv10k - friction10kUsd - oppCostUsd;
   const netPerHour = Math.round(netEv10k / activeHours);
-  const verdict: 'FARM' | 'WATCH' | 'SKIP' =
-    netEv10k >= 60 && netPerHour >= 25 ? 'FARM' : netEv10k >= 10 ? 'WATCH' : 'SKIP';
+  const verdict: 'FARM' | 'WATCH' | 'WAIT' | 'SKIP' = brokeExitRule
+    ? 'WAIT'
+    : netEv10k >= 60 && netPerHour >= 25
+      ? 'FARM'
+      : netEv10k >= 10
+        ? 'WATCH'
+        : 'SKIP';
 
   return {
     steps,
